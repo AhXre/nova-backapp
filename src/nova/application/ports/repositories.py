@@ -7,6 +7,7 @@ from nova.domain.identity.refresh_token import RefreshToken
 from nova.domain.identity.user import User
 from nova.domain.reminder.fire import ReminderFire
 from nova.domain.reminder.reminder import Reminder
+from nova.domain.settings.settings import Settings
 from nova.domain.shared.events import DomainEvent
 from nova.domain.shared.ids import (
     ChangeId,
@@ -55,6 +56,14 @@ class DeviceRepository:
     async def save(self, device: Device) -> None: ...
 
     async def list_push_tokens(self, user_id: UserId) -> Sequence[str]: ...
+
+
+class SettingsRepository:
+    async def get(self, user_id: UserId) -> Settings | None: ...
+
+    async def add(self, settings: Settings) -> None: ...
+
+    async def save(self, settings: Settings) -> None: ...
 
 
 class ReminderRepository:

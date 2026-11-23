@@ -10,6 +10,7 @@ from nova.application.ports.repositories import (
     PairingCodeRepository,
     RefreshTokenRepository,
     ReminderRepository,
+    SettingsRepository,
     UserRepository,
 )
 from nova.domain.device.device import Device
@@ -18,6 +19,7 @@ from nova.domain.identity.refresh_token import RefreshToken
 from nova.domain.identity.user import User
 from nova.domain.reminder.fire import ReminderFire
 from nova.domain.reminder.reminder import Reminder, ReminderStatus
+from nova.domain.settings.settings import Settings
 from nova.domain.shared.events import DomainEvent
 from nova.domain.shared.ids import (
     ChangeId,
@@ -35,6 +37,7 @@ from nova.infrastructure.persistence.sqlalchemy.mappers import (
     pairing_code_from_model,
     refresh_token_from_model,
     reminder_from_model,
+    settings_from_model,
     user_from_model,
 )
 from nova.infrastructure.persistence.sqlalchemy.models import (
@@ -44,6 +47,7 @@ from nova.infrastructure.persistence.sqlalchemy.models import (
     RefreshTokenModel,
     ReminderFireModel,
     ReminderModel,
+    SettingsModel,
     UserModel,
 )
 
@@ -276,6 +280,54 @@ class SqlAlchemyReminderRepository(ReminderRepository):
             created_at=reminder.created_at,
             updated_at=reminder.updated_at,
             deleted_at=reminder.deleted_at,
+        )
+
+
+class SqlAlchemySettingsRepository(SettingsRepository):
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get(self, user_id: UserId) -> Settings | None:
+        result = await self._session.execute(
+            select(SettingsModel).where(SettingsModel.user_id == as_uuid(user_id))
+        )
+        row = result.scalar_one_or_none()
+        return settings_from_model(row) if row else None
+
+    async def add(self, settings: Settings) -> None:
+        self._session.add(self._to_model(settings))
+
+    async def save(self, settings: Settings) -> None:
+        row = await self._session.get(SettingsModel, as_uuid(settings.id))
+        if row is None:
+            self._session.add(self._to_model(settings))
+            return
+        row.assistant_name = settings.assistant_name
+        row.voice = settings.voice
+        row.quiet_hours = (
+            settings.quiet_hours.as_dict() if settings.quiet_hours is not None else None
+        )
+        row.timezone = settings.timezone.value
+        row.origin = settings.origin.value
+        row.version = settings.version
+        row.updated_at = settings.updated_at
+        row.deleted_at = settings.deleted_at
+
+    @staticmethod
+    def _to_model(settings: Settings) -> SettingsModel:
+        return SettingsModel(
+            id=as_uuid(settings.id),
+            user_id=as_uuid(settings.user_id),
+            assistant_name=settings.assistant_name,
+            voice=settings.voice,
+            quiet_hours=settings.quiet_hours.as_dict()
+            if settings.quiet_hours is not None
+            else None,
+            timezone=settings.timezone.value,
+            origin=settings.origin.value,
+            version=settings.version,
+            updated_at=settings.updated_at,
+            deleted_at=settings.deleted_at,
         )
 
 

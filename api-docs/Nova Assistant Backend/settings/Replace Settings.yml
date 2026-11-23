@@ -1,0 +1,127 @@
+info:
+  name: Replace Settings
+  type: http
+  seq: 2
+  tags:
+    - settings
+
+http:
+  method: PUT
+  url: "{{baseUrl}}/api/v1/settings"
+  params:
+    - name: If-Match
+      value: ""
+      type: header
+  body:
+    type: json
+    data: |-
+      {
+        "assistant_name": "",
+        "voice": "",
+        "quiet_hours": {
+          "start": "",
+          "end": ""
+        },
+        "timezone": "",
+        "origin": "mobile"
+      }
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Successful Response
+    request:
+      url: "{{baseUrl}}/api/v1/settings"
+      method: PUT
+      params:
+        - name: If-Match
+          value: ""
+          type: header
+      body:
+        type: json
+        data: |-
+          {
+            "assistant_name": "",
+            "voice": "",
+            "quiet_hours": {
+              "start": "",
+              "end": ""
+            },
+            "timezone": "",
+            "origin": "mobile"
+          }
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "",
+            "user_id": "",
+            "assistant_name": "",
+            "voice": "",
+            "quiet_hours": {
+              "start": "",
+              "end": ""
+            },
+            "timezone": "",
+            "origin": "",
+            "version": 0,
+            "updated_at": "",
+            "deleted_at": ""
+          }
+  - name: 422 Response
+    description: Validation Error
+    request:
+      url: "{{baseUrl}}/api/v1/settings"
+      method: PUT
+      params:
+        - name: If-Match
+          value: ""
+          type: header
+      body:
+        type: json
+        data: |-
+          {
+            "assistant_name": "",
+            "voice": "",
+            "quiet_hours": {
+              "start": "",
+              "end": ""
+            },
+            "timezone": "",
+            "origin": "mobile"
+          }
+    response:
+      status: 422
+      statusText: Unprocessable Entity
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "detail": [
+              {
+                "loc": [],
+                "msg": "",
+                "type": "",
+                "input": "",
+                "ctx": {}
+              }
+            ]
+          }

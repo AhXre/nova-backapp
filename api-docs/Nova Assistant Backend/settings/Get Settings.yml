@@ -1,0 +1,51 @@
+info:
+  name: Get Settings
+  type: http
+  seq: 1
+  tags:
+    - settings
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/v1/settings"
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+examples:
+  - name: 200 Response
+    description: Successful Response
+    request:
+      url: "{{baseUrl}}/api/v1/settings"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "",
+            "user_id": "",
+            "assistant_name": "",
+            "voice": "",
+            "quiet_hours": {
+              "start": "",
+              "end": ""
+            },
+            "timezone": "",
+            "origin": "",
+            "version": 0,
+            "updated_at": "",
+            "deleted_at": ""
+          }

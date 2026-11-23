@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -12,12 +12,14 @@ from nova.application.errors import (
     NotFoundError,
     RateLimitError,
 )
+from nova.application.ports.uow import UnitOfWork
 from nova.bootstrap import Container, build_container
 from nova.domain.shared.errors import DomainError
 from nova.infrastructure.config import Settings, get_settings
 from nova.infrastructure.logging import configure_logging
 from nova.interface.api.v1 import auth, devices, health, reminders, sync
-from nova.interface.api.v1.deps import websocket_identity
+from nova.interface.api.v1 import settings as settings_api
+from nova.interface.api.v1.deps import get_uow, websocket_identity
 from nova.interface.websocket.hub import WebSocketHub
 
 API_PREFIX = "/api/v1"
@@ -58,8 +60,8 @@ def create_app(settings: Settings | None = None, container: Container | None = N
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Sec-WebSocket-Protocol"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "If-Match", "Sec-WebSocket-Protocol"],
     )
 
     @app.middleware("http")
@@ -96,14 +98,17 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     async def application_handler(request: Request, exc: ApplicationError) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
-    for module in (health, auth, devices, reminders, sync):
+    for module in (health, auth, devices, reminders, settings_api, sync):
         app.include_router(module.router, prefix=API_PREFIX)
 
     @app.websocket("/ws/v1/events")
-    async def events_socket(websocket: WebSocket) -> None:
+    async def events_socket(
+        websocket: WebSocket,
+        uow: UnitOfWork = Depends(get_uow),
+    ) -> None:
         try:
             user_id = await websocket_identity(
-                actual_container, websocket.headers.get("sec-websocket-protocol")
+                actual_container, websocket.headers.get("sec-websocket-protocol"), uow
             )
         except HTTPException:
             await websocket.close(code=4401)

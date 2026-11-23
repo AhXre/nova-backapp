@@ -5,6 +5,8 @@ from nova.domain.identity.user import User
 from nova.domain.reminder.fire import ReminderFire
 from nova.domain.reminder.reminder import Reminder, ReminderOrigin, ReminderStatus
 from nova.domain.reminder.value_objects import DueAt, RecurrenceRule, ReminderContent
+from nova.domain.settings.settings import Settings, SettingsOrigin
+from nova.domain.settings.value_objects import QuietHours, Timezone
 from nova.domain.shared.ids import (
     ChangeId,
     DeviceId,
@@ -12,6 +14,7 @@ from nova.domain.shared.ids import (
     PairingCodeId,
     RefreshTokenId,
     ReminderId,
+    SettingsId,
     UserId,
 )
 from nova.domain.sync.change import Change
@@ -22,6 +25,7 @@ from nova.infrastructure.persistence.sqlalchemy.models import (
     RefreshTokenModel,
     ReminderFireModel,
     ReminderModel,
+    SettingsModel,
     UserModel,
 )
 
@@ -84,6 +88,22 @@ def reminder_from_model(row: ReminderModel) -> Reminder:
         origin=ReminderOrigin(row.origin),
         version=row.version,
         created_at=row.created_at,
+        updated_at=row.updated_at,
+        deleted_at=row.deleted_at,
+    )
+
+
+def settings_from_model(row: SettingsModel) -> Settings:
+    quiet = row.quiet_hours
+    return Settings(
+        id=SettingsId(row.id),
+        user_id=UserId(row.user_id),
+        assistant_name=row.assistant_name,
+        voice=row.voice,
+        quiet_hours=QuietHours(quiet["start"], quiet["end"]) if quiet is not None else None,
+        timezone=Timezone(row.timezone),
+        origin=SettingsOrigin(row.origin),
+        version=row.version,
         updated_at=row.updated_at,
         deleted_at=row.deleted_at,
     )

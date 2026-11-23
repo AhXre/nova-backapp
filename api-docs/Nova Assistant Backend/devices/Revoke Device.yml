@@ -1,7 +1,7 @@
 info:
   name: Revoke Device
   type: http
-  seq: 4
+  seq: 5
   tags:
     - devices
 

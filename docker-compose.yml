@@ -76,6 +76,9 @@ services:
         condition: service_healthy
     expose:
       - "8000"
+    # Dev only: the Android emulator reaches the host loopback via 10.0.2.2.
+    ports:
+      - "127.0.0.1:8000:8000"
 
   scheduler:
     build: .

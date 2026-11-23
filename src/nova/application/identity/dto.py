@@ -32,3 +32,14 @@ class DeviceView:
     app_version: str | None
     paired_at: datetime
     revoked_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class RenameDeviceResult:
+    id: UUID
+    name: str
+    last_state: str
+    last_seen_at: datetime | None
+    app_version: str | None
+    paired_at: datetime
+    revoked_at: datetime | None

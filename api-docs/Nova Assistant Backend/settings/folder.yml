@@ -1,0 +1,6 @@
+info:
+  name: settings
+  type: folder
+
+request:
+  auth: inherit

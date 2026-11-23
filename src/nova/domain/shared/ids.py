@@ -8,6 +8,7 @@ ReminderId = NewType("ReminderId", UUID)
 PairingCodeId = NewType("PairingCodeId", UUID)
 RefreshTokenId = NewType("RefreshTokenId", UUID)
 FireId = NewType("FireId", UUID)
+SettingsId = NewType("SettingsId", UUID)
 ChangeId = NewType("ChangeId", int)
 
 
@@ -25,6 +26,10 @@ def new_reminder_id() -> ReminderId:
 
 def new_fire_id() -> FireId:
     return FireId(uuid4())
+
+
+def new_settings_id() -> SettingsId:
+    return SettingsId(uuid4())
 
 
 def utcnow() -> datetime:

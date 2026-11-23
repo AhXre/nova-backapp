@@ -40,6 +40,7 @@ async def test_auth_reminders_sync_and_openapi(
 
         response = await client.post(
             "/api/v1/auth/pair",
+            headers=user_headers,
             json={"code": pairing_code, "name": "Nova Pi", "app_version": "1.0.0"},
         )
         assert response.status_code == 200

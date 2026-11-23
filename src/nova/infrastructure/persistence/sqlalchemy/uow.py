@@ -11,6 +11,7 @@ from nova.infrastructure.persistence.sqlalchemy.repositories import (
     SqlAlchemyPairingCodeRepository,
     SqlAlchemyRefreshTokenRepository,
     SqlAlchemyReminderRepository,
+    SqlAlchemySettingsRepository,
     SqlAlchemyUserRepository,
 )
 
@@ -33,6 +34,7 @@ class SqlAlchemyUnitOfWork(UnitOfWork):
         self.pairing_codes = SqlAlchemyPairingCodeRepository(self.session)
         self.devices = SqlAlchemyDeviceRepository(self.session)
         self.reminders = SqlAlchemyReminderRepository(self.session)
+        self.settings = SqlAlchemySettingsRepository(self.session)
         self.fires = SqlAlchemyFireRepository(self.session)
         self.changes = SqlAlchemyChangeRepository(self.session)
         return self

@@ -5,7 +5,12 @@ from fastapi import APIRouter, Depends, status
 from nova.application.ports.uow import UnitOfWork
 from nova.bootstrap import Container
 from nova.interface.api.v1.deps import current_device, current_user_id, get_container, get_uow
-from nova.interface.api.v1.schemas import DeviceResponse, DeviceStateRequest, PushTokenRequest
+from nova.interface.api.v1.schemas import (
+    DeviceResponse,
+    DeviceStateRequest,
+    PushTokenRequest,
+    RenameDeviceRequest,
+)
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
@@ -42,6 +47,18 @@ async def register_push_token(
 ) -> None:
     user_id, device_id = identity
     await container.identity(uow).register_push_token.execute(user_id, device_id, payload.token)
+
+
+@router.patch("/{device_id}", response_model=DeviceResponse)
+async def rename_device(
+    device_id: UUID,
+    payload: RenameDeviceRequest,
+    user_id: UUID = Depends(current_user_id),
+    uow: UnitOfWork = Depends(get_uow),
+    container: Container = Depends(get_container),
+) -> DeviceResponse:
+    result = await container.identity(uow).rename_device.execute(user_id, device_id, payload.name)
+    return DeviceResponse.model_validate(result)
 
 
 @router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)

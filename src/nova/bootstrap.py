@@ -8,9 +8,11 @@ from nova.application.identity.use_cases import (
     LoginUser,
     Logout,
     PairDevice,
+    RefreshDeviceToken,
     RefreshTokens,
     RegisterPushToken,
     RegisterUser,
+    RenameDevice,
     RevokeDevice,
     UpdateDeviceState,
 )
@@ -29,6 +31,7 @@ from nova.application.reminder.use_cases import (
     SnoozeReminder,
     UpdateReminder,
 )
+from nova.application.settings.use_cases import GetSettings, ReplaceSettings
 from nova.application.sync.use_cases import GetChanges
 from nova.infrastructure.config import Settings
 from nova.infrastructure.events.redis_event_bus import RedisEventPublisher
@@ -48,9 +51,11 @@ class IdentityUseCases:
     logout: Logout
     issue_pairing_code: IssuePairingCode
     pair_device: PairDevice
+    refresh_device_token: RefreshDeviceToken
     list_devices: ListDevices
     update_device_state: UpdateDeviceState
     register_push_token: RegisterPushToken
+    rename_device: RenameDevice
     revoke_device: RevokeDevice
 
 
@@ -64,6 +69,12 @@ class ReminderUseCases:
     snooze: SnoozeReminder
     done: MarkReminderDone
     fire: FireReminder
+
+
+@dataclass(frozen=True)
+class SettingsUseCases:
+    get: GetSettings
+    replace: ReplaceSettings
 
 
 @dataclass(frozen=True)
@@ -94,9 +105,11 @@ class Container:
             logout=Logout(uow, self.tokens, self.clock),
             issue_pairing_code=IssuePairingCode(uow, self.tokens, self.clock),
             pair_device=PairDevice(uow, self.tokens, self.clock, self.publisher),
+            refresh_device_token=RefreshDeviceToken(uow, self.tokens),
             list_devices=ListDevices(uow),
             update_device_state=UpdateDeviceState(uow, self.clock, self.publisher),
             register_push_token=RegisterPushToken(uow),
+            rename_device=RenameDevice(uow, self.clock, self.publisher),
             revoke_device=RevokeDevice(uow, self.clock, self.publisher),
         )
 
@@ -110,6 +123,12 @@ class Container:
             snooze=SnoozeReminder(uow, self.clock, self.publisher),
             done=MarkReminderDone(uow, self.clock, self.publisher),
             fire=FireReminder(uow, self.clock, self.publisher, self.push),
+        )
+
+    def settings_use_cases(self, uow: UnitOfWork) -> SettingsUseCases:
+        return SettingsUseCases(
+            get=GetSettings(uow, self.clock, self.publisher),
+            replace=ReplaceSettings(uow, self.clock, self.publisher),
         )
 
     def sync(self, uow: UnitOfWork) -> SyncUseCases:

@@ -8,6 +8,7 @@ from nova.application.ports.repositories import (
     PairingCodeRepository,
     RefreshTokenRepository,
     ReminderRepository,
+    SettingsRepository,
     UserRepository,
 )
 
@@ -18,6 +19,7 @@ class UnitOfWork:
     pairing_codes: PairingCodeRepository
     devices: DeviceRepository
     reminders: ReminderRepository
+    settings: SettingsRepository
     fires: FireRepository
     changes: ChangeRepository
 

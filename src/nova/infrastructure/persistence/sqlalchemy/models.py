@@ -64,6 +64,26 @@ class DeviceModel(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class SettingsModel(Base):
+    __tablename__ = "settings"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+    )
+    assistant_name: Mapped[str] = mapped_column(String(100))
+    voice: Mapped[str] = mapped_column(String(64))
+    quiet_hours: Mapped[dict[str, str] | None] = mapped_column(JSONB, nullable=True)
+    timezone: Mapped[str] = mapped_column(String(64))
+    origin: Mapped[str] = mapped_column(String(16))
+    version: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ReminderModel(Base):
     __tablename__ = "reminders"
 

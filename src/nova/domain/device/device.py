@@ -2,7 +2,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
-from nova.domain.device.events import DevicePaired, DeviceRevoked, DeviceStateChanged
+from nova.domain.device.events import (
+    DevicePaired,
+    DeviceRevoked,
+    DeviceStateChanged,
+    DeviceUpdated,
+)
+from nova.domain.shared.errors import InvalidTransition, ValidationError
 from nova.domain.shared.events import AggregateRoot
 from nova.domain.shared.ids import DeviceId, UserId, as_uuid
 
@@ -74,6 +80,25 @@ class Device(AggregateRoot):
         if not token.strip():
             raise ValueError("fcm token cannot be empty")
         self.fcm_token = token.strip()
+
+    def rename(self, name: str, now: datetime) -> None:
+        if self.revoked_at is not None:
+            raise InvalidTransition("cannot rename a revoked device")
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValidationError("device name cannot be empty")
+        if cleaned == self.name:
+            return
+        self.name = cleaned
+        self.raise_event(
+            DeviceUpdated(
+                event_id=uuid4(),
+                occurred_at=now,
+                device_id=as_uuid(self.id),
+                user_id=as_uuid(self.user_id),
+                name=cleaned,
+            )
+        )
 
     def revoke(self, now: datetime) -> None:
         if self.revoked_at is not None:

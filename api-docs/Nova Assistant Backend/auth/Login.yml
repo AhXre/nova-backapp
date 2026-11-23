@@ -34,8 +34,8 @@ examples:
         type: json
         data: |-
           {
-            "email": "",
-            "password": ""
+            "email": "a@a.com",
+            "password": "12345678"
           }
     response:
       status: 200
@@ -61,8 +61,8 @@ examples:
         type: json
         data: |-
           {
-            "email": "",
-            "password": ""
+            "email": "a@a.com",
+            "password": "12345678"
           }
     response:
       status: 422

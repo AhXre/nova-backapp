@@ -18,6 +18,7 @@ from nova.domain.identity.refresh_token import RefreshToken
 from nova.domain.identity.user import User
 from nova.domain.reminder.fire import ReminderFire
 from nova.domain.reminder.reminder import Reminder
+from nova.domain.settings.settings import Settings as SettingsRecord
 from nova.domain.shared.events import DomainEvent
 from nova.domain.shared.ids import (
     ChangeId,
@@ -205,6 +206,23 @@ class FakeReminderRepository:
         self.items[as_uuid(reminder.id)] = reminder
 
 
+class FakeSettingsRepository:
+    def __init__(self) -> None:
+        self.items: dict[UUID, SettingsRecord] = {}
+
+    async def get(self, user_id: UserId) -> SettingsRecord | None:
+        return next(
+            (record for record in self.items.values() if record.user_id == user_id),
+            None,
+        )
+
+    async def add(self, settings: SettingsRecord) -> None:
+        self.items[as_uuid(settings.id)] = settings
+
+    async def save(self, settings: SettingsRecord) -> None:
+        self.items[as_uuid(settings.id)] = settings
+
+
 class FakeFireRepository:
     def __init__(self) -> None:
         self.items: dict[UUID, ReminderFire] = {}
@@ -256,6 +274,7 @@ class FakeUnitOfWork:
         self.pairing_codes = FakePairingCodeRepository()
         self.devices = FakeDeviceRepository()
         self.reminders = FakeReminderRepository()
+        self.settings = FakeSettingsRepository()
         self.fires = FakeFireRepository()
         self.changes = FakeChangeRepository()
 

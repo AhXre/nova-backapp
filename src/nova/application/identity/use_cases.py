@@ -8,6 +8,7 @@ from nova.application.identity.dto import (
     DeviceTokenResult,
     DeviceView,
     PairingCodeResult,
+    RenameDeviceResult,
     TokenPair,
 )
 from nova.application.ports.events import EventPublisher
@@ -17,6 +18,7 @@ from nova.domain.device.device import Device
 from nova.domain.identity.pairing_code import PairingCode
 from nova.domain.identity.refresh_token import RefreshToken
 from nova.domain.identity.user import User
+from nova.domain.shared.errors import InvalidTransition
 from nova.domain.shared.ids import (
     DeviceId,
     PairingCodeId,
@@ -174,6 +176,7 @@ class PairDevice:
 
     async def execute(
         self,
+        user_id: UUID,
         code: str,
         name: str,
         app_version: str | None = None,
@@ -181,11 +184,22 @@ class PairDevice:
         code_hash = self._tokens.hash_token(code)
         pairing = await self._uow.pairing_codes.get_by_hash(code_hash)
         now = self._clock.now()
-        if pairing is None or not pairing.is_valid(now):
+        if pairing is None or pairing.expires_at <= now:
             raise AuthenticationError("invalid or expired pairing code")
-        user_id = pairing.user_id
+        caller = UserId(user_id)
+        if pairing.user_id != caller:
+            raise ConflictError("device belongs to another account")
+        paired_device = (
+            await self._uow.devices.get(pairing.device_id)
+            if pairing.device_id is not None
+            else None
+        )
+        if paired_device is not None and paired_device.user_id != caller:
+            raise ConflictError("device belongs to another account")
+        if not pairing.is_valid(now):
+            raise AuthenticationError("invalid or expired pairing code")
         device_id = new_device_id()
-        device = Device.pair(device_id, user_id, name, now, app_version)
+        device = Device.pair(device_id, caller, name, now, app_version)
         await self._uow.pairing_codes.save(pairing.consume(device_id, now))
         await self._uow.devices.add(device)
         events = device.pull_events()
@@ -193,8 +207,23 @@ class PairDevice:
         await self._uow.commit()
         await self._publisher.publish_many(events)
         return DeviceTokenResult(
-            access_token=self._tokens.issue_device_token(str(user_id), str(device_id)),
+            access_token=self._tokens.issue_device_token(str(caller), str(device_id)),
             device_id=as_uuid(device_id),
+        )
+
+
+class RefreshDeviceToken:
+    def __init__(self, uow: UnitOfWork, tokens: TokenService) -> None:
+        self._uow = uow
+        self._tokens = tokens
+
+    async def execute(self, user_id: UUID, device_id: UUID) -> DeviceTokenResult:
+        device = await self._uow.devices.get(DeviceId(device_id))
+        if device is None or device.revoked_at is not None or device.user_id != UserId(user_id):
+            raise AuthenticationError("pairing required")
+        return DeviceTokenResult(
+            access_token=self._tokens.issue_device_token(str(user_id), str(device_id)),
+            device_id=device_id,
         )
 
 
@@ -252,6 +281,36 @@ class RegisterPushToken:
         device.update_push_token(token)
         await self._uow.devices.save(device)
         await self._uow.commit()
+
+
+class RenameDevice:
+    def __init__(self, uow: UnitOfWork, clock: Clock, publisher: EventPublisher) -> None:
+        self._uow = uow
+        self._clock = clock
+        self._publisher = publisher
+
+    async def execute(self, user_id: UUID, device_id: UUID, name: str) -> RenameDeviceResult:
+        device = await self._uow.devices.get(DeviceId(device_id))
+        if device is None or device.user_id != UserId(user_id):
+            raise NotFoundError("device not found")
+        try:
+            device.rename(name, self._clock.now())
+        except InvalidTransition as exc:
+            raise ConflictError(str(exc)) from exc
+        await self._uow.devices.save(device)
+        events = device.pull_events()
+        await record_events(self._uow, events)
+        await self._uow.commit()
+        await self._publisher.publish_many(events)
+        return RenameDeviceResult(
+            id=as_uuid(device.id),
+            name=device.name,
+            last_state=device.last_state,
+            last_seen_at=device.last_seen_at,
+            app_version=device.app_version,
+            paired_at=device.paired_at,
+            revoked_at=device.revoked_at,
+        )
 
 
 class RevokeDevice:

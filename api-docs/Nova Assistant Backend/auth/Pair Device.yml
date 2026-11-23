@@ -16,7 +16,9 @@ http:
         "name": "",
         "app_version": ""
       }
-  auth: inherit
+  auth:
+    type: bearer
+    token: "{{token}}"
 
 settings:
   encodeUrl: true

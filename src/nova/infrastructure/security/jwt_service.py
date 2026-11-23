@@ -66,14 +66,14 @@ class JwtTokenService(TokenService):
         raw = token_urlsafe(48)
         return raw, self.hash_token(raw), self._clock.now() + timedelta(days=7)
 
-    def decode(self, token: str, audience: str) -> TokenClaims:
+    def decode(self, token: str, audience: str, *, verify_exp: bool = True) -> TokenClaims:
         claims = jwt.decode(
             token,
             self._public_key,
             algorithms=["RS256"],
             audience=audience,
             issuer=self._issuer,
-            options={"require": ["sub", "aud", "iss", "exp"]},
+            options={"require": ["sub", "aud", "iss", "exp"], "verify_exp": verify_exp},
         )
         return TokenClaims(claims)
 

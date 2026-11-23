@@ -9,6 +9,7 @@ from nova.interface.api.v1.deps import (
     enforce_rate_limit,
     get_container,
     get_uow,
+    refresh_device_identity,
 )
 from nova.interface.api.v1.schemas import (
     DeviceTokenResponse,
@@ -79,15 +80,29 @@ async def issue_pairing_code(
 @router.post("/pair", response_model=DeviceTokenResponse)
 async def pair_device(
     payload: PairDeviceRequest,
+    user_id: UUID = Depends(current_user_id),
     uow: UnitOfWork = Depends(get_uow),
     container: Container = Depends(get_container),
     _: None = Depends(enforce_rate_limit),
 ) -> DeviceTokenResponse:
     result = await container.identity(uow).pair_device.execute(
+        user_id,
         payload.code,
         payload.name,
         payload.app_version,
     )
+    return DeviceTokenResponse.model_validate(result)
+
+
+@router.post("/device/refresh", response_model=DeviceTokenResponse)
+async def refresh_device_token(
+    identity: tuple[UUID, UUID] = Depends(refresh_device_identity),
+    uow: UnitOfWork = Depends(get_uow),
+    container: Container = Depends(get_container),
+    _: None = Depends(enforce_rate_limit),
+) -> DeviceTokenResponse:
+    user_id, device_id = identity
+    result = await container.identity(uow).refresh_device_token.execute(user_id, device_id)
     return DeviceTokenResponse.model_validate(result)
 
 

@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
@@ -51,6 +52,10 @@ class PushTokenRequest(BaseModel):
     token: str = Field(min_length=1, max_length=512)
 
 
+class RenameDeviceRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
 class DeviceStateRequest(BaseModel):
     state: str = Field(min_length=1, max_length=32)
     app_version: str | None = Field(default=None, max_length=64)
@@ -64,6 +69,32 @@ class DeviceResponse(ORMModel):
     app_version: str | None
     paired_at: datetime
     revoked_at: datetime | None
+
+
+class QuietHoursSchema(BaseModel):
+    start: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+class SettingsUpdateRequest(BaseModel):
+    assistant_name: str = Field(min_length=1, max_length=100)
+    voice: str = Field(min_length=1, max_length=64)
+    quiet_hours: QuietHoursSchema | None = None
+    timezone: str = Field(min_length=1, max_length=64)
+    origin: Literal["mobile", "desktop", "device"]
+
+
+class SettingsResponse(ORMModel):
+    id: UUID
+    user_id: UUID
+    assistant_name: str
+    voice: str
+    quiet_hours: QuietHoursSchema | None
+    timezone: str
+    origin: str
+    version: int
+    updated_at: datetime
+    deleted_at: datetime | None
 
 
 class ReminderCreateRequest(BaseModel):
