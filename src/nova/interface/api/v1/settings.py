@@ -6,7 +6,7 @@ from nova.application.errors import ApplicationError
 from nova.application.ports.uow import UnitOfWork
 from nova.application.settings.dto import SettingsChange
 from nova.bootstrap import Container
-from nova.interface.api.v1.deps import current_user_id, get_container, get_uow
+from nova.interface.api.v1.deps import current_principal, current_user_id, get_container, get_uow
 from nova.interface.api.v1.schemas import SettingsResponse, SettingsUpdateRequest
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/settings", tags=["settings"])
 
 @router.get("", response_model=SettingsResponse)
 async def get_settings(
-    user_id: UUID = Depends(current_user_id),
+    user_id: UUID = Depends(current_principal),
     uow: UnitOfWork = Depends(get_uow),
     container: Container = Depends(get_container),
 ) -> SettingsResponse:

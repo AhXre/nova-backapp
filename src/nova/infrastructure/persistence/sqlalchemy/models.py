@@ -38,8 +38,8 @@ class PairingCodeModel(Base):
     __tablename__ = "pairing_codes"
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
-    user_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    user_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
     )
     code_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -94,6 +94,7 @@ class ReminderModel(Base):
     content: Mapped[str] = mapped_column(String(500))
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     recurrence: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    series_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(16), default="pending")
     origin: Mapped[str] = mapped_column(String(16), default="mobile")
     version: Mapped[int] = mapped_column(Integer, default=1)
@@ -122,6 +123,7 @@ class ReminderFireModel(Base):
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     fired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ChangeModel(Base):

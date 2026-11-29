@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from nova.domain.reminder.events import (
     ReminderCreated,
@@ -41,6 +41,7 @@ class Reminder(AggregateRoot):
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+    series_id: UUID | None = None
 
     def __post_init__(self) -> None:
         super(Reminder, self).__init__()
@@ -57,6 +58,7 @@ class Reminder(AggregateRoot):
         recurrence: RecurrenceRule,
         origin: ReminderOrigin,
         now: datetime,
+        series_id: UUID | None = None,
     ) -> "Reminder":
         reminder = cls(
             id=reminder_id,
@@ -69,6 +71,7 @@ class Reminder(AggregateRoot):
             version=1,
             created_at=now,
             updated_at=now,
+            series_id=series_id,
         )
         reminder.raise_event(
             ReminderCreated(
@@ -76,6 +79,7 @@ class Reminder(AggregateRoot):
                 occurred_at=now,
                 reminder_id=as_uuid(reminder_id),
                 user_id=as_uuid(user_id),
+                series_id=series_id,
             )
         )
         return reminder
@@ -90,6 +94,7 @@ class Reminder(AggregateRoot):
         due_at: DueAt,
         recurrence: RecurrenceRule,
         now: datetime,
+        series_id: UUID | None = None,
     ) -> None:
         if self.deleted_at is not None:
             raise InvalidTransition("cannot update a deleted reminder")
@@ -98,6 +103,9 @@ class Reminder(AggregateRoot):
         self.content = content
         self.due_at = due_at
         self.recurrence = recurrence
+        # A null series_id (omitted or explicit) keeps the current series; only a UUID moves it.
+        if series_id is not None:
+            self.series_id = series_id
         self.version += 1
         self.updated_at = now
         self.raise_event(
@@ -107,6 +115,7 @@ class Reminder(AggregateRoot):
                 reminder_id=as_uuid(self.id),
                 user_id=as_uuid(self.user_id),
                 version=self.version,
+                series_id=self.series_id,
             )
         )
 
@@ -126,6 +135,7 @@ class Reminder(AggregateRoot):
                 user_id=as_uuid(self.user_id),
                 fire_id=as_uuid(fire_id),
                 due_at=self.due_at.value,
+                series_id=self.series_id,
             )
         )
 
@@ -145,6 +155,7 @@ class Reminder(AggregateRoot):
                 reminder_id=as_uuid(self.id),
                 user_id=as_uuid(self.user_id),
                 version=self.version,
+                series_id=self.series_id,
             )
         )
 
@@ -161,6 +172,7 @@ class Reminder(AggregateRoot):
                 reminder_id=as_uuid(self.id),
                 user_id=as_uuid(self.user_id),
                 version=self.version,
+                series_id=self.series_id,
             )
         )
 
@@ -177,5 +189,6 @@ class Reminder(AggregateRoot):
                 reminder_id=as_uuid(self.id),
                 user_id=as_uuid(self.user_id),
                 version=self.version,
+                series_id=self.series_id,
             )
         )

@@ -1,9 +1,10 @@
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, cast
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from tests.conftest import FakePublisher, FakePush, FixedClock
 
+from nova.domain.reminder.fire_ids import canonical_fire_id
 from nova.infrastructure.config import Settings
 from nova.infrastructure.scheduler.reminder_scheduler import ReminderScheduler
 
@@ -39,3 +40,12 @@ def test_jobs_use_serializable_function_references(
     assert reconcile.args == ()
     assert fire.func_ref == "nova.infrastructure.scheduler.reminder_scheduler:fire_job"
     assert fire.args == (reminder_id, fire_id)
+
+
+def test_canonical_fire_id_matches_scheduler_formula() -> None:
+    reminder_id = UUID(int=7)
+    due_at = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+    namespace = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
+    expected = uuid5(namespace, f"{reminder_id}:{due_at.isoformat()}:3")
+
+    assert canonical_fire_id(reminder_id, due_at, 3) == expected

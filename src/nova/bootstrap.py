@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from redis.asyncio import Redis
 
 from nova.application.identity.use_cases import (
+    IssueDevicePairingCode,
     IssuePairingCode,
     ListDevices,
     LoginUser,
@@ -28,6 +29,7 @@ from nova.application.reminder.use_cases import (
     GetReminder,
     ListReminders,
     MarkReminderDone,
+    ReportReminderFire,
     SnoozeReminder,
     UpdateReminder,
 )
@@ -50,6 +52,7 @@ class IdentityUseCases:
     refresh: RefreshTokens
     logout: Logout
     issue_pairing_code: IssuePairingCode
+    issue_device_pairing_code: IssueDevicePairingCode
     pair_device: PairDevice
     refresh_device_token: RefreshDeviceToken
     list_devices: ListDevices
@@ -69,6 +72,7 @@ class ReminderUseCases:
     snooze: SnoozeReminder
     done: MarkReminderDone
     fire: FireReminder
+    report_fire: ReportReminderFire
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,7 @@ class Container:
             refresh=RefreshTokens(uow, self.tokens, self.clock),
             logout=Logout(uow, self.tokens, self.clock),
             issue_pairing_code=IssuePairingCode(uow, self.tokens, self.clock),
+            issue_device_pairing_code=IssueDevicePairingCode(uow, self.tokens, self.clock),
             pair_device=PairDevice(uow, self.tokens, self.clock, self.publisher),
             refresh_device_token=RefreshDeviceToken(uow, self.tokens),
             list_devices=ListDevices(uow),
@@ -114,6 +119,7 @@ class Container:
         )
 
     def reminders(self, uow: UnitOfWork) -> ReminderUseCases:
+        fire = FireReminder(uow, self.clock, self.publisher, self.push)
         return ReminderUseCases(
             create=CreateReminder(uow, self.clock, self.publisher),
             get=GetReminder(uow),
@@ -122,7 +128,8 @@ class Container:
             delete=DeleteReminder(uow, self.clock, self.publisher),
             snooze=SnoozeReminder(uow, self.clock, self.publisher),
             done=MarkReminderDone(uow, self.clock, self.publisher),
-            fire=FireReminder(uow, self.clock, self.publisher, self.push),
+            fire=fire,
+            report_fire=ReportReminderFire(uow, self.publisher, fire),
         )
 
     def settings_use_cases(self, uow: UnitOfWork) -> SettingsUseCases:

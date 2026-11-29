@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from nova.domain.reminder.reminder import ReminderOrigin, ReminderStatus
 
@@ -98,10 +98,30 @@ class SettingsResponse(ORMModel):
 
 
 class ReminderCreateRequest(BaseModel):
+    id: UUID | None = None
     content: str = Field(min_length=1, max_length=500)
     due_at: datetime
     recurrence: str | None = Field(default=None, max_length=255)
     origin: ReminderOrigin = ReminderOrigin.MOBILE
+    series_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def device_requires_id(self) -> "ReminderCreateRequest":
+        if self.origin == ReminderOrigin.DEVICE and self.id is None:
+            raise ValueError("id is required when origin is device")
+        return self
+
+
+class FireReportRequest(BaseModel):
+    fire_id: UUID
+    fired_at: datetime
+
+    @field_validator("fired_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("fired_at must be timezone-aware")
+        return value
 
 
 class ReminderUpdateRequest(BaseModel):
@@ -109,6 +129,7 @@ class ReminderUpdateRequest(BaseModel):
     due_at: datetime
     recurrence: str | None = Field(default=None, max_length=255)
     expected_version: int | None = Field(default=None, ge=1)
+    series_id: UUID | None = None
 
 
 class SnoozeRequest(BaseModel):
@@ -122,6 +143,7 @@ class ReminderResponse(ORMModel):
     content: str
     due_at: datetime
     recurrence: str | None
+    series_id: UUID | None
     status: ReminderStatus
     origin: ReminderOrigin
     version: int

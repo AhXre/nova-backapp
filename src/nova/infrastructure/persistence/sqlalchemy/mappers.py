@@ -54,7 +54,7 @@ def refresh_token_from_model(row: RefreshTokenModel) -> RefreshToken:
 def pairing_code_from_model(row: PairingCodeModel) -> PairingCode:
     return PairingCode(
         id=PairingCodeId(row.id),
-        user_id=UserId(row.user_id),
+        user_id=UserId(row.user_id) if row.user_id is not None else None,
         code_hash=row.code_hash,
         expires_at=row.expires_at,
         created_at=row.created_at,
@@ -90,6 +90,7 @@ def reminder_from_model(row: ReminderModel) -> Reminder:
         created_at=row.created_at,
         updated_at=row.updated_at,
         deleted_at=row.deleted_at,
+        series_id=row.series_id,
     )
 
 
@@ -115,6 +116,7 @@ def fire_from_model(row: ReminderFireModel) -> ReminderFire:
         reminder_id=ReminderId(row.reminder_id),
         user_id=UserId(row.user_id),
         fired_at=row.fired_at,
+        due_at=row.due_at,
     )
 
 

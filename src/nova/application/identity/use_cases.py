@@ -140,6 +140,26 @@ class Logout:
             await self._uow.commit()
 
 
+async def _issue_pairing_code(
+    uow: UnitOfWork,
+    tokens: TokenService,
+    clock: Clock,
+    user_id: UserId | None,
+) -> PairingCodeResult:
+    raw, code_hash = tokens.generate_pairing_code()
+    now = clock.now()
+    code = PairingCode(
+        id=PairingCodeId(uuid4()),
+        user_id=user_id,
+        code_hash=code_hash,
+        expires_at=now + PAIRING_TTL,
+        created_at=now,
+    )
+    await uow.pairing_codes.add(code)
+    await uow.commit()
+    return PairingCodeResult(code=raw, expires_at=code.expires_at)
+
+
 class IssuePairingCode:
     def __init__(self, uow: UnitOfWork, tokens: TokenService, clock: Clock) -> None:
         self._uow = uow
@@ -147,18 +167,19 @@ class IssuePairingCode:
         self._clock = clock
 
     async def execute(self, user_id: UUID) -> PairingCodeResult:
-        raw, code_hash = self._tokens.generate_pairing_code()
-        now = self._clock.now()
-        code = PairingCode(
-            id=PairingCodeId(uuid4()),
-            user_id=UserId(user_id),
-            code_hash=code_hash,
-            expires_at=now + PAIRING_TTL,
-            created_at=now,
-        )
-        await self._uow.pairing_codes.add(code)
-        await self._uow.commit()
-        return PairingCodeResult(code=raw, expires_at=code.expires_at)
+        return await _issue_pairing_code(self._uow, self._tokens, self._clock, UserId(user_id))
+
+
+class IssueDevicePairingCode:
+    """Issue an unassigned code so a device can display it before any app claims it."""
+
+    def __init__(self, uow: UnitOfWork, tokens: TokenService, clock: Clock) -> None:
+        self._uow = uow
+        self._tokens = tokens
+        self._clock = clock
+
+    async def execute(self) -> PairingCodeResult:
+        return await _issue_pairing_code(self._uow, self._tokens, self._clock, None)
 
 
 class PairDevice:
@@ -187,7 +208,7 @@ class PairDevice:
         if pairing is None or pairing.expires_at <= now:
             raise AuthenticationError("invalid or expired pairing code")
         caller = UserId(user_id)
-        if pairing.user_id != caller:
+        if pairing.user_id is not None and pairing.user_id != caller:
             raise ConflictError("device belongs to another account")
         paired_device = (
             await self._uow.devices.get(pairing.device_id)
@@ -199,8 +220,17 @@ class PairDevice:
         if not pairing.is_valid(now):
             raise AuthenticationError("invalid or expired pairing code")
         device_id = new_device_id()
+        desired = (pairing if pairing.user_id is not None else pairing.claim(caller)).consume(
+            device_id, now
+        )
+        claimed = await self._uow.pairing_codes.claim(desired, allow_unassigned=True)
+        if claimed is None:
+            # Another request won the code, or it expired between read and claim.
+            current = await self._uow.pairing_codes.get_by_hash(code_hash)
+            if current is not None and current.user_id is not None and current.user_id != caller:
+                raise ConflictError("device belongs to another account")
+            raise AuthenticationError("invalid or expired pairing code")
         device = Device.pair(device_id, caller, name, now, app_version)
-        await self._uow.pairing_codes.save(pairing.consume(device_id, now))
         await self._uow.devices.add(device)
         events = device.pull_events()
         await record_events(self._uow, events)

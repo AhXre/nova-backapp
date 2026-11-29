@@ -1,4 +1,6 @@
+import asyncio
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -140,6 +142,25 @@ class FakePairingCodeRepository:
     async def add(self, code: PairingCode) -> None:
         self.items[as_uuid(code.id)] = code
 
+    async def claim(self, code: PairingCode, *, allow_unassigned: bool) -> PairingCode | None:
+        # Yield before the conditional update so overlapping claims exercise the race.
+        await asyncio.sleep(0)
+        stored = self.items.get(as_uuid(code.id))
+        if stored is None or stored.consumed_at is not None or code.consumed_at is None:
+            return None
+        if stored.expires_at <= code.consumed_at:
+            return None
+        if stored.user_id != code.user_id and not (allow_unassigned and stored.user_id is None):
+            return None
+        claimed = replace(
+            stored,
+            user_id=code.user_id if code.user_id is not None else stored.user_id,
+            consumed_at=code.consumed_at,
+            device_id=code.device_id,
+        )
+        self.items[as_uuid(code.id)] = claimed
+        return claimed
+
     async def get_by_hash(self, code_hash: str) -> PairingCode | None:
         return next((code for code in self.items.values() if code.code_hash == code_hash), None)
 
@@ -235,6 +256,9 @@ class FakeFireRepository:
             return False
         self.items[as_uuid(fire.id)] = fire
         return True
+
+    async def get(self, fire_id: FireId) -> ReminderFire | None:
+        return self.items.get(as_uuid(fire_id))
 
     async def has(self, fire_id: FireId) -> bool:
         return as_uuid(fire_id) in self.items

@@ -10,3 +10,4 @@ class ReminderFire:
     reminder_id: ReminderId
     user_id: UserId
     fired_at: datetime
+    due_at: datetime | None = None

@@ -1,6 +1,6 @@
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -73,6 +73,7 @@ async def test_auth_reminders_sync_and_openapi(
             "/api/v1/reminders",
             headers=user_headers,
             json={
+                "id": str(uuid4()),
                 "content": "Recuérdame llamar al dentista",
                 "due_at": "2026-11-20T17:00:00Z",
                 "origin": "device",

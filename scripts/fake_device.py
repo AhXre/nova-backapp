@@ -1,8 +1,9 @@
 """Development-only fake Raspberry Pi client for the Nova backend.
 
-It walks the real REST + WebSocket contract (pairing, device token, state updates,
-sync and live events) without any hardware or device/ code. Passwords are never
-stored here: they come from an env var or an interactive prompt.
+It walks the real REST + WebSocket contract: device-side pairing QR (no bearer),
+device token, state, sync, settings, reminders (including recurring series via
+`series_id`) and fires. No hardware or device/ code. Passwords come from an env
+var or an interactive prompt; pairing codes are redacted in logs.
 
 Example:
     uv run python scripts/fake_device.py --email owner@example.com --demo --verbose
@@ -17,13 +18,18 @@ import getpass
 import json
 import logging
 import os
+import shlex
 import ssl
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urlparse
+from uuid import UUID, uuid4
 
 import httpx
 import websockets
+
+from nova.domain.reminder.fire_ids import canonical_fire_id
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -40,6 +46,15 @@ STATES = (
     "ERROR",
 )
 DEMO_STATES = ("ESCUCHA", "PROCESAMIENTO", "RESPUESTA", "ESPERA")
+COMMAND_HELP = (
+    "state <NAME> | sync | settings | refresh | "
+    'create "<content>" <due_at_iso> | create-id <uuid> "<content>" <due_at_iso> | '
+    "create-next <parent_uuid> <new_due_at_iso> | "
+    'update <uuid> "<content>" <due_at_iso> [version] | delete <uuid> | '
+    "snooze <uuid> <snooze_until_iso> [version] | done <uuid> | "
+    "fire <uuid> <fire_id> [fired_at_iso] | fire-auto <uuid> <due_at_iso> <version> | "
+    "help | quit"
+)
 SENSITIVE_KEYS = frozenset(
     {"password", "access_token", "refresh_token", "token", "authorization", "code"}
 )
@@ -122,7 +137,11 @@ def log_call(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog=f"Interactive commands: {COMMAND_HELP}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--email", required=True, help="Existing backend account email")
     parser.add_argument(
         "--password-env",
@@ -135,7 +154,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--app-version", default="1.0.0")
     parser.add_argument(
         "--code",
-        help="Use an already issued pairing code instead of issuing one with the user token",
+        help="Override the QR code requested by the device (no bearer; redacted in logs)",
     )
     parser.add_argument("--state", default="ESCUCHA", choices=STATES)
     parser.add_argument("--demo", action="store_true", help="Cycle states automatically")
@@ -165,6 +184,8 @@ def get_password(args: argparse.Namespace) -> str:
 
 
 def log_event(raw: str) -> None:
+    # Epic-06 handoff: reminder events include nullable series_id; the whole raw
+    # JSON is echoed, so no event-specific parsing is needed to observe it.
     try:
         payload: Any = json.loads(raw)
     except json.JSONDecodeError:
@@ -238,15 +259,16 @@ class FakeDevice:
     cursor: int = 0
     listener: EventListener | None = None
 
-    async def _request(
+    async def _request_with_status(
         self,
         method: str,
         path: str,
         *,
         token: str | None = None,
         json_body: dict[str, object] | None = None,
-        expected: int = 200,
-    ) -> dict[str, Any] | None:
+        expected: int | tuple[int, ...] = 200,
+    ) -> tuple[int, dict[str, Any] | None]:
+        allowed = expected if isinstance(expected, tuple) else (expected,)
         headers = {"Authorization": f"Bearer {token}"} if token else None
         response = await self.http.request(
             method,
@@ -254,14 +276,33 @@ class FakeDevice:
             headers=headers,
             json=json_body,
         )
-        log_call(method, path, json_body, response)
-        if response.status_code != expected:
+        if response.status_code >= 400 and response.status_code in allowed:
+            log.debug("%s %s -> HTTP %s (accepted)", method, path, response.status_code)
+        else:
+            log_call(method, path, json_body, response)
+        if response.status_code not in allowed:
             raise ApiError(
                 response.status_code,
                 response_detail(response),
                 f"{method} {API_PREFIX}{path}",
             )
-        return response.json() if expected != 204 else None
+        if response.status_code == 204:
+            return response.status_code, None
+        return response.status_code, response.json()
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str | None = None,
+        json_body: dict[str, object] | None = None,
+        expected: int | tuple[int, ...] = 200,
+    ) -> dict[str, Any] | None:
+        _, body = await self._request_with_status(
+            method, path, token=token, json_body=json_body, expected=expected
+        )
+        return body
 
     async def _with_refresh(self, call: Callable[[str], Awaitable[T]]) -> T:
         try:
@@ -284,9 +325,11 @@ class FakeDevice:
 
         pairing_code = code
         if pairing_code is None:
-            issued = await self._request("POST", "/auth/pairing-code", token=self.user_token)
+            # Epic-06 handoff: the device requests its own QR without a bearer;
+            # the user bearer below only claims it through /auth/pair.
+            issued = await self._request("POST", "/auth/pairing-code/device")
             pairing_code = str((issued or {})["code"])
-            log.info("[auth] pairing code issued (value redacted)")
+            log.info("[auth] pairing code issued device-side (value redacted)")
 
         paired = await self._request(
             "POST",
@@ -342,41 +385,299 @@ class FakeDevice:
 
     async def settings(self) -> None:
         async def fetch(token: str) -> dict[str, Any]:
+            # Epic-06 handoff: current_principal accepts the device JWT here.
             result = await self._request("GET", "/settings", token=token)
             return result or {}
 
-        log.info("[settings] %s", json.dumps(await self._with_refresh(fetch), ensure_ascii=False))
+        result = await self._with_refresh(fetch)
+        log.info("[settings] read with device JWT: %s", json.dumps(result, ensure_ascii=False))
+
+    async def create_reminder(
+        self,
+        content: str,
+        due_at: str,
+        *,
+        recurrence: str | None = None,
+        reminder_id: str | None = None,
+        series_id: str | None = None,
+    ) -> dict[str, Any]:
+        # Epic-06 handoff: series_id is nullable and part of the idempotency
+        # payload; omit it when absent so retries keep the same (null) value.
+        chosen_id = reminder_id or str(uuid4())
+        body: dict[str, object] = {
+            "id": chosen_id,
+            "content": content,
+            "due_at": due_at,
+            "recurrence": recurrence,
+            "origin": "device",
+        }
+        if series_id is not None:
+            body["series_id"] = series_id
+
+        async def send(token: str) -> dict[str, Any]:
+            # Epic-06 handoff: 201 on first write, 200 on a retry with the same id.
+            status, result = await self._request_with_status(
+                "POST", "/reminders", token=token, json_body=body, expected=(201, 200)
+            )
+            outcome = "created" if status == 201 else "retry (existing id)"
+            log.info("[reminder] id=%s series_id=%s %s", chosen_id, series_id, outcome)
+            return result or {}
+
+        return await self._with_refresh(send)
+
+    async def get_reminder(self, reminder_id: str) -> dict[str, Any]:
+        async def send(token: str) -> dict[str, Any]:
+            result = await self._request("GET", f"/reminders/{reminder_id}", token=token)
+            return result or {}
+
+        return await self._with_refresh(send)
+
+    async def create_next_occurrence(self, parent_id: str, due_at: str) -> None:
+        # Epic-06 handoff: the device expands the series locally — new UUID,
+        # same content/recurrence/series_id as the parent, new due_at.
+        parent = await self.get_reminder(parent_id)
+        series_id = parent.get("series_id")
+        if not series_id:
+            log.warning("[reminder] %s has no series_id; nothing to expand", parent_id)
+            return
+        recurrence = parent.get("recurrence")
+        await self.create_reminder(
+            str(parent["content"]),
+            due_at,
+            recurrence=str(recurrence) if recurrence else None,
+            series_id=str(series_id),
+        )
+
+    async def update_reminder(
+        self,
+        reminder_id: str,
+        content: str,
+        due_at: str,
+        *,
+        recurrence: str | None = None,
+        expected_version: int | None = None,
+        series_id: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, object] = {
+            "content": content,
+            "due_at": due_at,
+            "recurrence": recurrence,
+            "expected_version": expected_version,
+        }
+        # Epic-06 handoff: omitting series_id keeps the occurrence in its series;
+        # only an explicit value can move it to another one.
+        if series_id is not None:
+            body["series_id"] = series_id
+
+        async def send(token: str) -> dict[str, Any]:
+            result = await self._request(
+                "PATCH", f"/reminders/{reminder_id}", token=token, json_body=body
+            )
+            log.info("[reminder] updated %s", reminder_id)
+            return result or {}
+
+        return await self._with_refresh(send)
+
+    async def delete_reminder(self, reminder_id: str) -> None:
+        path = f"/reminders/{reminder_id}"
+
+        async def send(token: str) -> None:
+            status, _ = await self._request_with_status(
+                "DELETE", path, token=token, expected=(204, 404)
+            )
+            if status == 404:
+                log.info("[reminder] %s already deleted (tombstone)", reminder_id)
+            else:
+                log.info("[reminder] deleted %s", reminder_id)
+
+        await self._with_refresh(send)
+
+    async def snooze_reminder(
+        self,
+        reminder_id: str,
+        snooze_until: str,
+        *,
+        expected_version: int | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, object] = {
+            "snooze_until": snooze_until,
+            "expected_version": expected_version,
+        }
+
+        async def send(token: str) -> dict[str, Any]:
+            result = await self._request(
+                "POST",
+                f"/reminders/{reminder_id}/snooze",
+                token=token,
+                json_body=body,
+            )
+            log.info("[reminder] snoozed %s until %s", reminder_id, snooze_until)
+            return result or {}
+
+        return await self._with_refresh(send)
+
+    async def mark_done(self, reminder_id: str) -> dict[str, Any] | None:
+        async def send(token: str) -> dict[str, Any] | None:
+            result = await self._request(
+                "POST", f"/reminders/{reminder_id}/done", token=token, expected=(200, 204)
+            )
+            log.info("[reminder] done %s", reminder_id)
+            return result
+
+        return await self._with_refresh(send)
+
+    async def report_fire(
+        self, reminder_id: str, fire_id: str, fired_at: str | None = None
+    ) -> None:
+        body: dict[str, object] = {
+            "fire_id": fire_id,
+            "fired_at": fired_at or datetime.now(UTC).isoformat(),
+        }
+
+        async def send(token: str) -> None:
+            await self._request(
+                "POST",
+                f"/reminders/{reminder_id}/fires",
+                token=token,
+                json_body=body,
+                expected=204,
+            )
+            log.info("[fire] reported %s for %s", fire_id, reminder_id)
+
+        await self._with_refresh(send)
+
+    async def fire_auto(self, reminder_id: str, due_at: str, version: int) -> None:
+        # Epic-06 handoff: same canonical uuid5 formula as backend/scheduler.
+        fire_id = canonical_fire_id(UUID(reminder_id), datetime.fromisoformat(due_at), version)
+        log.info("[fire] canonical fire_id=%s for %s v%s", fire_id, reminder_id, version)
+        await self.report_fire(reminder_id, str(fire_id))
+
+
+def _check_args(args: list[str], minimum: int, usage: str, maximum: int | None = None) -> bool:
+    if len(args) < minimum or (maximum is not None and len(args) > maximum):
+        log.warning("Use: %s", usage)
+        return False
+    return True
+
+
+def _optional_version(value: str) -> int:
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"version must be an integer, got {value!r}") from exc
+
+
+def _split_version(values: list[str]) -> tuple[list[str], int | None]:
+    if values and values[-1].isdigit():
+        return values[:-1], int(values[-1])
+    return values, None
 
 
 async def interactive_loop(device: FakeDevice) -> None:
-    log.info("Commands: state <NAME> | sync | settings | refresh | help | quit")
+    log.info("Commands: %s", COMMAND_HELP)
     while True:
         try:
             line = await asyncio.to_thread(input, "mock> ")
         except (EOFError, KeyboardInterrupt):
             log.info("exiting interactive mode")
             return
-        command, _, argument = line.strip().partition(" ")
-        match command:
-            case "state":
-                if argument not in STATES:
-                    log.error("Use one of: %s", ", ".join(STATES))
+        try:
+            parts = shlex.split(line)
+        except ValueError as exc:
+            log.warning("could not parse command: %s", exc)
+            continue
+        if not parts:
+            continue
+        command, args = parts[0], parts[1:]
+        try:
+            match command:
+                case "state":
+                    usage = "state <NAME>"
+                    if not _check_args(args, 1, usage, 1):
+                        continue
+                    if args[0] not in STATES:
+                        log.warning("Use: %s (one of: %s)", usage, ", ".join(STATES))
+                        continue
+                    await device.update_state(args[0])
+                case "sync":
+                    await device.sync()
+                case "settings":
+                    await device.settings()
+                case "refresh":
+                    await device.refresh()
+                case "create":
+                    usage = 'create "<content>" <due_at_iso>'
+                    if not _check_args(args, 2, usage):
+                        continue
+                    await device.create_reminder(" ".join(args[:-1]), args[-1])
+                case "create-id":
+                    usage = 'create-id <uuid> "<content>" <due_at_iso>'
+                    if not _check_args(args, 3, usage):
+                        continue
+                    await device.create_reminder(
+                        " ".join(args[1:-1]), args[-1], reminder_id=args[0]
+                    )
+                case "create-next":
+                    usage = "create-next <parent_uuid> <new_due_at_iso>"
+                    if not _check_args(args, 2, usage, 2):
+                        continue
+                    await device.create_next_occurrence(args[0], " ".join(args[1:]))
+                case "update":
+                    usage = 'update <uuid> "<content>" <due_at_iso> [version]'
+                    if not _check_args(args, 3, usage):
+                        continue
+                    tail, version = _split_version(args[2:])
+                    if not _check_args(tail, 2, usage):
+                        continue
+                    await device.update_reminder(
+                        args[0], " ".join(tail[:-1]), tail[-1], expected_version=version
+                    )
+                case "delete":
+                    usage = "delete <uuid>"
+                    if not _check_args(args, 1, usage, 1):
+                        continue
+                    await device.delete_reminder(args[0])
+                case "snooze":
+                    usage = "snooze <uuid> <snooze_until_iso> [version]"
+                    if not _check_args(args, 2, usage):
+                        continue
+                    tail, version = _split_version(args[1:])
+                    if not _check_args(tail, 1, usage):
+                        continue
+                    await device.snooze_reminder(args[0], " ".join(tail), expected_version=version)
+                case "done":
+                    usage = "done <uuid>"
+                    if not _check_args(args, 1, usage, 1):
+                        continue
+                    await device.mark_done(args[0])
+                case "fire":
+                    usage = "fire <uuid> <fire_id> [fired_at_iso]"
+                    if not _check_args(args, 2, usage):
+                        continue
+                    fired_at = " ".join(args[2:]) or None
+                    await device.report_fire(args[0], args[1], fired_at)
+                case "fire-auto":
+                    usage = "fire-auto <uuid> <due_at_iso> <version>"
+                    if not _check_args(args, 3, usage, 3):
+                        continue
+                    version = _optional_version(args[-1])
+                    due_at = " ".join(args[1:-1])
+                    if not due_at:
+                        log.warning("Use: %s", usage)
+                        continue
+                    await device.fire_auto(args[0], due_at, version)
+                case "help":
+                    log.info("Commands: %s", COMMAND_HELP)
+                case "quit":
+                    return
+                case "":
                     continue
-                await device.update_state(argument)
-            case "sync":
-                await device.sync()
-            case "settings":
-                await device.settings()
-            case "refresh":
-                await device.refresh()
-            case "help":
-                log.info("Commands: state <NAME> | sync | settings | refresh | help | quit")
-            case "quit":
-                return
-            case "":
-                continue
-            case _:
-                log.error("Unknown command: %s", command)
+                case _:
+                    log.warning("Unknown command: %s", command)
+        except ValueError as exc:
+            log.warning("invalid arguments for %s: %s", command, exc)
+        except FakeDeviceError as exc:
+            log.error("command %s failed: %s", command, exc)
 
 
 async def demo_loop(device: FakeDevice, seconds: int) -> None:

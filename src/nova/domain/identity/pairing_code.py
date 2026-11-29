@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from nova.domain.shared.errors import InvalidTransition
@@ -8,7 +8,7 @@ from nova.domain.shared.ids import DeviceId, PairingCodeId, UserId
 @dataclass(frozen=True, slots=True)
 class PairingCode:
     id: PairingCodeId
-    user_id: UserId
+    user_id: UserId | None
     code_hash: str
     expires_at: datetime
     created_at: datetime
@@ -17,6 +17,11 @@ class PairingCode:
 
     def is_valid(self, now: datetime) -> bool:
         return self.consumed_at is None and self.expires_at > now
+
+    def claim(self, user_id: UserId) -> "PairingCode":
+        if self.user_id is not None and self.user_id != user_id:
+            raise InvalidTransition("pairing code belongs to another account")
+        return replace(self, user_id=user_id)
 
     def consume(self, device_id: DeviceId, now: datetime) -> "PairingCode":
         if not self.is_valid(now):

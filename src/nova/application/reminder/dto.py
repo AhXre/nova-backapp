@@ -12,6 +12,8 @@ class CreateReminderCommand:
     due_at: datetime
     recurrence: str | None = None
     origin: ReminderOrigin = ReminderOrigin.MOBILE
+    reminder_id: UUID | None = None
+    series_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +24,7 @@ class UpdateReminderCommand:
     due_at: datetime
     recurrence: str | None = None
     expected_version: int | None = None
+    series_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,3 +48,10 @@ class ReminderView:
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+    series_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CreateReminderResult:
+    reminder: ReminderView
+    created: bool

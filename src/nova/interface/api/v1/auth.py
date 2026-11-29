@@ -77,6 +77,16 @@ async def issue_pairing_code(
     return PairingCodeResponse.model_validate(result)
 
 
+@router.post("/pairing-code/device", response_model=PairingCodeResponse)
+async def issue_device_pairing_code(
+    uow: UnitOfWork = Depends(get_uow),
+    container: Container = Depends(get_container),
+    _: None = Depends(enforce_rate_limit),
+) -> PairingCodeResponse:
+    result = await container.identity(uow).issue_device_pairing_code.execute()
+    return PairingCodeResponse.model_validate(result)
+
+
 @router.post("/pair", response_model=DeviceTokenResponse)
 async def pair_device(
     payload: PairDeviceRequest,

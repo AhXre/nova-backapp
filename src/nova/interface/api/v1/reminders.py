@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from nova.application.ports.uow import UnitOfWork
 from nova.application.reminder.dto import (
@@ -9,8 +9,9 @@ from nova.application.reminder.dto import (
     UpdateReminderCommand,
 )
 from nova.bootstrap import Container
-from nova.interface.api.v1.deps import current_principal, get_container, get_uow
+from nova.interface.api.v1.deps import current_device, current_principal, get_container, get_uow
 from nova.interface.api.v1.schemas import (
+    FireReportRequest,
     ReminderCreateRequest,
     ReminderResponse,
     ReminderUpdateRequest,
@@ -23,6 +24,7 @@ router = APIRouter(prefix="/reminders", tags=["reminders"])
 @router.post("", response_model=ReminderResponse, status_code=status.HTTP_201_CREATED)
 async def create_reminder(
     payload: ReminderCreateRequest,
+    response: Response,
     user_id: UUID = Depends(current_principal),
     uow: UnitOfWork = Depends(get_uow),
     container: Container = Depends(get_container),
@@ -33,9 +35,13 @@ async def create_reminder(
         due_at=payload.due_at,
         recurrence=payload.recurrence,
         origin=payload.origin,
+        reminder_id=payload.id,
+        series_id=payload.series_id,
     )
     result = await container.reminders(uow).create.execute(command)
-    return ReminderResponse.model_validate(result)
+    if not result.created:
+        response.status_code = status.HTTP_200_OK
+    return ReminderResponse.model_validate(result.reminder)
 
 
 @router.get("", response_model=list[ReminderResponse])
@@ -76,6 +82,7 @@ async def update_reminder(
         due_at=payload.due_at,
         recurrence=payload.recurrence,
         expected_version=payload.expected_version,
+        series_id=payload.series_id,
     )
     result = await container.reminders(uow).update.execute(command)
     return ReminderResponse.model_validate(result)
@@ -118,3 +125,18 @@ async def done_reminder(
 ) -> ReminderResponse:
     result = await container.reminders(uow).done.execute(user_id, reminder_id)
     return ReminderResponse.model_validate(result)
+
+
+@router.post("/{reminder_id}/fires", status_code=status.HTTP_204_NO_CONTENT)
+async def report_reminder_fire(
+    reminder_id: UUID,
+    payload: FireReportRequest,
+    identity: tuple[UUID, UUID] = Depends(current_device),
+    uow: UnitOfWork = Depends(get_uow),
+    container: Container = Depends(get_container),
+) -> Response:
+    user_id, _ = identity
+    await container.reminders(uow).report_fire.execute(
+        user_id, reminder_id, payload.fire_id, payload.fired_at
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

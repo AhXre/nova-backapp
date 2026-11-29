@@ -11,16 +11,21 @@ class GetChanges:
 
     async def execute(self, user_id: UUID, cursor: int, limit: int = 100) -> SyncResult:
         changes = await self._uow.changes.list_since(UserId(user_id), ChangeId(cursor), limit=limit)
-        views = [
-            SyncChangeView(
-                id=int(change.id),
-                aggregate_type=change.aggregate_type,
-                aggregate_id=change.aggregate_id,
-                version=change.version,
-                payload=change.payload,
-                occurred_at=change.occurred_at,
+        views: list[SyncChangeView] = []
+        for change in changes:
+            payload = dict(change.payload)
+            # Reminder changes recorded before series support still expose a nullable field.
+            if change.aggregate_type == "reminder":
+                payload.setdefault("series_id", None)
+            views.append(
+                SyncChangeView(
+                    id=int(change.id),
+                    aggregate_type=change.aggregate_type,
+                    aggregate_id=change.aggregate_id,
+                    version=change.version,
+                    payload=payload,
+                    occurred_at=change.occurred_at,
+                )
             )
-            for change in changes
-        ]
         next_cursor = int(views[-1].id) if views else cursor
         return SyncResult(changes=views, next_cursor=next_cursor)

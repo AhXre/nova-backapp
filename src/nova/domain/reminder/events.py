@@ -9,6 +9,7 @@ from nova.domain.shared.events import DomainEvent
 class ReminderCreated(DomainEvent):
     reminder_id: UUID
     user_id: UUID
+    series_id: UUID | None = None
 
     @property
     def event_type(self) -> str:
@@ -24,6 +25,7 @@ class ReminderUpdated(DomainEvent):
     reminder_id: UUID
     user_id: UUID
     version: int
+    series_id: UUID | None = None
 
     @property
     def event_type(self) -> str:
@@ -39,6 +41,7 @@ class ReminderDeleted(DomainEvent):
     reminder_id: UUID
     user_id: UUID
     version: int
+    series_id: UUID | None = None
 
     @property
     def event_type(self) -> str:
@@ -55,6 +58,7 @@ class ReminderFired(DomainEvent):
     user_id: UUID
     fire_id: UUID
     due_at: datetime
+    series_id: UUID | None = None
 
     @property
     def event_type(self) -> str:

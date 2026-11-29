@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -8,6 +9,7 @@ from tests.conftest import FakePublisher, FakeUnitOfWork
 
 from nova.application.errors import AuthenticationError, ConflictError, NotFoundError
 from nova.application.identity.use_cases import (
+    IssueDevicePairingCode,
     IssuePairingCode,
     LoginUser,
     Logout,
@@ -320,3 +322,103 @@ def test_revoked_device_cannot_be_renamed() -> None:
     device.revoke(datetime.now(UTC))
     with pytest.raises(InvalidTransition, match="cannot rename a revoked device"):
         device.rename("Nova cocina", datetime.now(UTC))
+
+
+@pytest.mark.asyncio
+async def test_device_issued_code_is_unassigned_until_a_user_claims_it(
+    uow: FakeUnitOfWork,
+    container: Container,
+    publisher: FakePublisher,
+) -> None:
+    result = await IssueDevicePairingCode(uow, container.tokens, container.clock).execute()
+    stored = await uow.pairing_codes.get_by_hash(container.tokens.hash_token(result.code))
+    assert stored is not None
+    assert stored.user_id is None
+
+    owner_id = await RegisterUser(uow, container.hasher, container.clock).execute(
+        "claimant@example.com", "password123"
+    )
+    pair = PairDevice(uow, container.tokens, container.clock, publisher)
+    paired = await pair.execute(owner_id, result.code, "Nova Pi")
+    assert paired.device_id
+
+    stored = await uow.pairing_codes.get_by_hash(container.tokens.hash_token(result.code))
+    assert stored is not None
+    assert stored.user_id == UserId(owner_id)
+    assert stored.consumed_at == container.clock.now()
+
+    other_id = await RegisterUser(uow, container.hasher, container.clock).execute(
+        "late@example.com", "password123"
+    )
+    with pytest.raises(ConflictError, match="device belongs to another account"):
+        await pair.execute(other_id, result.code, "Nova Pi")
+
+
+@pytest.mark.asyncio
+async def test_pairing_code_cannot_be_redeemed_twice_by_the_same_user(
+    uow: FakeUnitOfWork,
+    container: Container,
+    publisher: FakePublisher,
+) -> None:
+    user_id, result = await _register_and_code(uow, container, "repeat@example.com")
+    pair = PairDevice(uow, container.tokens, container.clock, publisher)
+    assert (await pair.execute(user_id, result.code, "Nova Pi")).device_id
+
+    with pytest.raises(AuthenticationError, match="invalid or expired pairing code"):
+        await pair.execute(user_id, result.code, "Nova Pi 2")
+    assert len(uow.devices.items) == 1
+    stored = await uow.pairing_codes.get_by_hash(container.tokens.hash_token(result.code))
+    assert stored is not None and stored.consumed_at == container.clock.now()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_claims_create_exactly_one_device(
+    container: Container,
+    publisher: FakePublisher,
+) -> None:
+    first_uow = FakeUnitOfWork()
+    second_uow = FakeUnitOfWork()
+    # Both UoWs share the contended repositories; separate sessions would not
+    # reproduce the race in this in-memory harness.
+    second_uow.pairing_codes = first_uow.pairing_codes
+    second_uow.devices = first_uow.devices
+
+    first_user = await RegisterUser(first_uow, container.hasher, container.clock).execute(
+        "race-first@example.com", "password123"
+    )
+    second_user = await RegisterUser(first_uow, container.hasher, container.clock).execute(
+        "race-second@example.com", "password123"
+    )
+    result = await IssueDevicePairingCode(first_uow, container.tokens, container.clock).execute()
+
+    outcomes = await asyncio.gather(
+        PairDevice(first_uow, container.tokens, container.clock, publisher).execute(
+            first_user, result.code, "Nova Pi 1"
+        ),
+        PairDevice(second_uow, container.tokens, container.clock, publisher).execute(
+            second_user, result.code, "Nova Pi 2"
+        ),
+        return_exceptions=True,
+    )
+    winners = [outcome for outcome in outcomes if not isinstance(outcome, BaseException)]
+    errors = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
+    assert len(winners) == 1
+    assert len(errors) == 1
+    assert isinstance(errors[0], (AuthenticationError, ConflictError))
+    assert len(first_uow.devices.items) == 1
+
+
+def test_pairing_code_cannot_be_claimed_by_a_second_account() -> None:
+    owner = UserId(UUID(int=101))
+    other = UserId(UUID(int=102))
+    now = datetime.now(UTC)
+    code = PairingCode(
+        id=PairingCodeId(UUID(int=103)),
+        user_id=owner,
+        code_hash="hash",
+        expires_at=now + timedelta(minutes=5),
+        created_at=now,
+    )
+    assert code.claim(owner).user_id == owner
+    with pytest.raises(InvalidTransition, match="belongs to another account"):
+        code.claim(other)

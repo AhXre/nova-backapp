@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import false, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nova.application.ports.repositories import (
@@ -34,6 +35,7 @@ from nova.domain.sync.change import Change
 from nova.infrastructure.persistence.sqlalchemy.mappers import (
     change_from_model,
     device_from_model,
+    fire_from_model,
     pairing_code_from_model,
     refresh_token_from_model,
     reminder_from_model,
@@ -50,6 +52,9 @@ from nova.infrastructure.persistence.sqlalchemy.models import (
     SettingsModel,
     UserModel,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import CursorResult
 
 
 class SqlAlchemyUserRepository(UserRepository):
@@ -118,7 +123,7 @@ class SqlAlchemyPairingCodeRepository(PairingCodeRepository):
         self._session.add(
             PairingCodeModel(
                 id=as_uuid(code.id),
-                user_id=as_uuid(code.user_id),
+                user_id=as_uuid(code.user_id) if code.user_id is not None else None,
                 code_hash=code.code_hash,
                 expires_at=code.expires_at,
                 created_at=code.created_at,
@@ -127,9 +132,43 @@ class SqlAlchemyPairingCodeRepository(PairingCodeRepository):
             )
         )
 
+    async def claim(self, code: PairingCode, *, allow_unassigned: bool) -> PairingCode | None:
+        consumed_at = code.consumed_at
+        if consumed_at is None:
+            return None
+        owner_condition = or_(
+            PairingCodeModel.user_id == as_uuid(code.user_id)
+            if code.user_id is not None
+            else false(),
+            PairingCodeModel.user_id.is_(None) if allow_unassigned else false(),
+        )
+
+        result = cast(
+            "CursorResult[Any]",
+            await self._session.execute(
+                update(PairingCodeModel)
+                .where(
+                    PairingCodeModel.id == as_uuid(code.id),
+                    PairingCodeModel.consumed_at.is_(None),
+                    PairingCodeModel.expires_at > consumed_at,
+                    owner_condition,
+                )
+                .values(
+                    user_id=as_uuid(code.user_id) if code.user_id is not None else None,
+                    consumed_at=consumed_at,
+                    device_id=as_uuid(code.device_id) if code.device_id is not None else None,
+                )
+            ),
+        )
+        if result.rowcount != 1:
+            return None
+        return await self.get_by_hash(code.code_hash)
+
     async def get_by_hash(self, code_hash: str) -> PairingCode | None:
         result = await self._session.execute(
-            select(PairingCodeModel).where(PairingCodeModel.code_hash == code_hash)
+            select(PairingCodeModel)
+            .where(PairingCodeModel.code_hash == code_hash)
+            .execution_options(populate_existing=True)
         )
         row = result.scalar_one_or_none()
         return pairing_code_from_model(row) if row else None
@@ -137,6 +176,7 @@ class SqlAlchemyPairingCodeRepository(PairingCodeRepository):
     async def save(self, code: PairingCode) -> None:
         row = await self._session.get(PairingCodeModel, as_uuid(code.id))
         if row is not None:
+            row.user_id = as_uuid(code.user_id) if code.user_id is not None else None
             row.consumed_at = code.consumed_at
             row.device_id = as_uuid(code.device_id) if code.device_id else None
 
@@ -260,6 +300,7 @@ class SqlAlchemyReminderRepository(ReminderRepository):
         row.content = reminder.content.value
         row.due_at = reminder.due_at.value
         row.recurrence = reminder.recurrence.value
+        row.series_id = reminder.series_id
         row.status = reminder.status.value
         row.origin = reminder.origin.value
         row.version = reminder.version
@@ -274,6 +315,7 @@ class SqlAlchemyReminderRepository(ReminderRepository):
             content=reminder.content.value,
             due_at=reminder.due_at.value,
             recurrence=reminder.recurrence.value,
+            series_id=reminder.series_id,
             status=reminder.status.value,
             origin=reminder.origin.value,
             version=reminder.version,
@@ -344,9 +386,14 @@ class SqlAlchemyFireRepository(FireRepository):
                 reminder_id=as_uuid(fire.reminder_id),
                 user_id=as_uuid(fire.user_id),
                 fired_at=fire.fired_at,
+                due_at=fire.due_at,
             )
         )
         return True
+
+    async def get(self, fire_id: FireId) -> ReminderFire | None:
+        row = await self._session.get(ReminderFireModel, as_uuid(fire_id))
+        return fire_from_model(row) if row else None
 
     async def has(self, fire_id: FireId) -> bool:
         row = await self._session.get(ReminderFireModel, as_uuid(fire_id))

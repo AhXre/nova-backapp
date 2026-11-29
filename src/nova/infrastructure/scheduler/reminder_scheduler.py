@@ -1,5 +1,5 @@
 from typing import TYPE_CHECKING
-from uuid import UUID, uuid5
+from uuid import UUID
 
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -9,14 +9,13 @@ from nova.application.ports.events import EventPublisher
 from nova.application.ports.push import PushNotifier
 from nova.application.ports.security import Clock
 from nova.application.reminder.use_cases import FireReminder
+from nova.domain.reminder.fire_ids import canonical_fire_id
 from nova.domain.shared.ids import as_uuid
 from nova.infrastructure.config import Settings
 from nova.infrastructure.persistence.database import UnitOfWorkFactory
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
-
-FIRE_NAMESPACE = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
 
 
 class ReminderScheduler:
@@ -60,10 +59,7 @@ class ReminderScheduler:
             reminders = await uow.reminders.list_scheduled()
         desired: dict[str, tuple[UUID, UUID, object]] = {}
         for reminder in reminders:
-            fire_id = uuid5(
-                FIRE_NAMESPACE,
-                f"{reminder.id}:{reminder.due_at.value.isoformat()}:{reminder.version}",
-            )
+            fire_id = canonical_fire_id(reminder.id, reminder.due_at.value, reminder.version)
             desired[f"fire-{fire_id}"] = (as_uuid(reminder.id), fire_id, reminder.due_at.value)
         existing = {job.id for job in self.scheduler.get_jobs() if job.id.startswith("fire-")}
         for job_id in existing - desired.keys():
