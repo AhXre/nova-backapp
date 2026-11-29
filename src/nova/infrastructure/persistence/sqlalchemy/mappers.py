@@ -15,9 +15,12 @@ from nova.domain.shared.ids import (
     RefreshTokenId,
     ReminderId,
     SettingsId,
+    TurnId,
     UserId,
 )
 from nova.domain.sync.change import Change
+from nova.domain.turn.turn import Turn
+from nova.domain.turn.value_objects import CreatedAt, Intent, ResponseText, UserText
 from nova.infrastructure.persistence.sqlalchemy.models import (
     ChangeModel,
     DeviceModel,
@@ -26,6 +29,7 @@ from nova.infrastructure.persistence.sqlalchemy.models import (
     ReminderFireModel,
     ReminderModel,
     SettingsModel,
+    TurnModel,
     UserModel,
 )
 
@@ -117,6 +121,18 @@ def fire_from_model(row: ReminderFireModel) -> ReminderFire:
         user_id=UserId(row.user_id),
         fired_at=row.fired_at,
         due_at=row.due_at,
+    )
+
+
+def turn_from_model(row: TurnModel) -> Turn:
+    return Turn(
+        id=TurnId(row.id),
+        user_id=UserId(row.user_id),
+        device_id=DeviceId(row.device_id),
+        user_text=UserText(row.user_text),
+        intent=Intent(row.intent),
+        response_text=ResponseText(row.response_text),
+        created_at=CreatedAt(row.created_at),
     )
 
 

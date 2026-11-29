@@ -15,9 +15,11 @@ from nova.domain.shared.ids import (
     FireId,
     RefreshTokenId,
     ReminderId,
+    TurnId,
     UserId,
 )
 from nova.domain.sync.change import Change
+from nova.domain.turn.turn import Turn
 
 
 class UserRepository:
@@ -96,6 +98,12 @@ class FireRepository:
     async def get(self, fire_id: FireId) -> ReminderFire | None: ...
 
     async def has(self, fire_id: FireId) -> bool: ...
+
+
+class TurnRepository:
+    async def add(self, turn: Turn) -> None: ...
+
+    async def get_by_id(self, turn_id: TurnId) -> Turn | None: ...
 
 
 class ChangeRepository:

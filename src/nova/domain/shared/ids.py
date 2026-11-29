@@ -9,6 +9,7 @@ PairingCodeId = NewType("PairingCodeId", UUID)
 RefreshTokenId = NewType("RefreshTokenId", UUID)
 FireId = NewType("FireId", UUID)
 SettingsId = NewType("SettingsId", UUID)
+TurnId = NewType("TurnId", UUID)
 ChangeId = NewType("ChangeId", int)
 
 
@@ -30,6 +31,10 @@ def new_fire_id() -> FireId:
 
 def new_settings_id() -> SettingsId:
     return SettingsId(uuid4())
+
+
+def new_turn_id() -> TurnId:
+    return TurnId(uuid4())
 
 
 def utcnow() -> datetime:

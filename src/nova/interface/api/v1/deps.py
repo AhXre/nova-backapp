@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
@@ -138,6 +139,35 @@ async def current_principal(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token"
         ) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class Principal:
+    """Authenticated caller, preserving which kind of JWT carried the identity."""
+
+    user_id: UUID
+    device_id: UUID | None = None
+    is_device: bool = False
+
+
+async def current_principal_identity(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    uow: UnitOfWork = Depends(get_uow),
+    container: Container = Depends(get_container),
+) -> Principal:
+    """Resolve a user or device JWT, reusing the existing identity checks."""
+    if credentials is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="missing bearer token")
+    try:
+        claims = container.tokens.decode(
+            credentials.credentials, container.settings.jwt_user_audience
+        )
+        return Principal(user_id=UUID(claims.subject))
+    except Exception:
+        pass
+    device_claims = _decode_device_claims(container, credentials.credentials)
+    user_id, device_id = await _resolve_device_identity(device_claims, uow)
+    return Principal(user_id=user_id, device_id=device_id, is_device=True)
 
 
 async def websocket_identity(

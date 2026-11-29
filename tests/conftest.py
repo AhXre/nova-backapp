@@ -28,10 +28,12 @@ from nova.domain.shared.ids import (
     FireId,
     RefreshTokenId,
     ReminderId,
+    TurnId,
     UserId,
     as_uuid,
 )
 from nova.domain.sync.change import Change
+from nova.domain.turn.turn import Turn
 from nova.infrastructure.config import Settings
 from nova.infrastructure.security.jwt_service import JwtTokenService
 from nova.infrastructure.security.password_hasher import Argon2PasswordHasher
@@ -264,6 +266,17 @@ class FakeFireRepository:
         return as_uuid(fire_id) in self.items
 
 
+class FakeTurnRepository:
+    def __init__(self) -> None:
+        self.items: dict[UUID, Turn] = {}
+
+    async def add(self, turn: Turn) -> None:
+        self.items[as_uuid(turn.id)] = turn
+
+    async def get_by_id(self, turn_id: TurnId) -> Turn | None:
+        return self.items.get(as_uuid(turn_id))
+
+
 class FakeChangeRepository:
     def __init__(self) -> None:
         self.items: list[Change] = []
@@ -303,6 +316,7 @@ class FakeUnitOfWork:
         self.reminders = FakeReminderRepository()
         self.settings = FakeSettingsRepository()
         self.fires = FakeFireRepository()
+        self.turns = FakeTurnRepository()
         self.changes = FakeChangeRepository()
 
     async def __aenter__(self) -> "FakeUnitOfWork":

@@ -35,6 +35,7 @@ from nova.application.reminder.use_cases import (
 )
 from nova.application.settings.use_cases import GetSettings, ReplaceSettings
 from nova.application.sync.use_cases import GetChanges
+from nova.application.turn.use_cases import RecordTurn
 from nova.infrastructure.config import Settings
 from nova.infrastructure.events.redis_event_bus import RedisEventPublisher
 from nova.infrastructure.persistence.database import Database
@@ -84,6 +85,11 @@ class SettingsUseCases:
 @dataclass(frozen=True)
 class SyncUseCases:
     get_changes: GetChanges
+
+
+@dataclass(frozen=True)
+class TurnUseCases:
+    record: RecordTurn
 
 
 @dataclass(frozen=True)
@@ -140,6 +146,9 @@ class Container:
 
     def sync(self, uow: UnitOfWork) -> SyncUseCases:
         return SyncUseCases(get_changes=GetChanges(uow))
+
+    def turns(self, uow: UnitOfWork) -> TurnUseCases:
+        return TurnUseCases(record=RecordTurn(uow, self.publisher))
 
     async def close(self) -> None:
         await self.redis.aclose()

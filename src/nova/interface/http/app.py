@@ -17,7 +17,7 @@ from nova.bootstrap import Container, build_container
 from nova.domain.shared.errors import DomainError
 from nova.infrastructure.config import Settings, get_settings
 from nova.infrastructure.logging import configure_logging
-from nova.interface.api.v1 import auth, devices, health, reminders, sync
+from nova.interface.api.v1 import auth, devices, health, reminders, sync, turns
 from nova.interface.api.v1 import settings as settings_api
 from nova.interface.api.v1.deps import get_uow, websocket_identity
 from nova.interface.websocket.hub import WebSocketHub
@@ -98,7 +98,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     async def application_handler(request: Request, exc: ApplicationError) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
-    for module in (health, auth, devices, reminders, settings_api, sync):
+    for module in (health, auth, devices, reminders, settings_api, sync, turns):
         app.include_router(module.router, prefix=API_PREFIX)
 
     @app.websocket("/ws/v1/events")

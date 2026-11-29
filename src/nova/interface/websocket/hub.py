@@ -1,10 +1,23 @@
 import asyncio
+import json
 from uuid import UUID
 
 from fastapi import WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 
 from nova.infrastructure.events.redis_event_bus import EVENT_CHANNEL_PREFIX
+
+
+def is_wss_event(message: str) -> bool:
+    """Turn events travel through /sync only; never forward them to WSS clients."""
+    try:
+        payload = json.loads(message)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    event_type = payload.get("event_type")
+    return not (isinstance(event_type, str) and event_type.startswith("turn."))
 
 
 class WebSocketHub:
@@ -33,7 +46,10 @@ class WebSocketHub:
             async for message in pubsub.listen():
                 if message.get("type") != "message":
                     continue
-                await websocket.send_text(str(message["data"]))
+                data = str(message["data"])
+                if not is_wss_event(data):
+                    continue
+                await websocket.send_text(data)
 
         task = asyncio.create_task(pump())
         try:

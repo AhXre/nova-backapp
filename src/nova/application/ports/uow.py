@@ -9,6 +9,7 @@ from nova.application.ports.repositories import (
     RefreshTokenRepository,
     ReminderRepository,
     SettingsRepository,
+    TurnRepository,
     UserRepository,
 )
 
@@ -21,6 +22,7 @@ class UnitOfWork:
     reminders: ReminderRepository
     settings: SettingsRepository
     fires: FireRepository
+    turns: TurnRepository
     changes: ChangeRepository
 
     async def commit(self) -> None: ...

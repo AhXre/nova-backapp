@@ -152,6 +152,32 @@ class ReminderResponse(ORMModel):
     deleted_at: datetime | None
 
 
+class TurnCreateRequest(BaseModel):
+    id: UUID
+    device_id: UUID
+    user_text: str = Field(min_length=1, max_length=2000)
+    intent: str = Field(min_length=1, max_length=100)
+    response_text: str = Field(min_length=1, max_length=4000)
+    created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("created_at must be timezone-aware")
+        return value
+
+
+class TurnResponse(ORMModel):
+    id: UUID
+    user_id: UUID
+    device_id: UUID
+    user_text: str
+    intent: str
+    response_text: str
+    created_at: datetime
+
+
 class SyncChangeResponse(ORMModel):
     id: int
     aggregate_type: str

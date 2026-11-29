@@ -12,6 +12,7 @@ from nova.application.ports.repositories import (
     RefreshTokenRepository,
     ReminderRepository,
     SettingsRepository,
+    TurnRepository,
     UserRepository,
 )
 from nova.domain.device.device import Device
@@ -28,10 +29,12 @@ from nova.domain.shared.ids import (
     FireId,
     RefreshTokenId,
     ReminderId,
+    TurnId,
     UserId,
     as_uuid,
 )
 from nova.domain.sync.change import Change
+from nova.domain.turn.turn import Turn
 from nova.infrastructure.persistence.sqlalchemy.mappers import (
     change_from_model,
     device_from_model,
@@ -40,6 +43,7 @@ from nova.infrastructure.persistence.sqlalchemy.mappers import (
     refresh_token_from_model,
     reminder_from_model,
     settings_from_model,
+    turn_from_model,
     user_from_model,
 )
 from nova.infrastructure.persistence.sqlalchemy.models import (
@@ -50,6 +54,7 @@ from nova.infrastructure.persistence.sqlalchemy.models import (
     ReminderFireModel,
     ReminderModel,
     SettingsModel,
+    TurnModel,
     UserModel,
 )
 
@@ -398,6 +403,30 @@ class SqlAlchemyFireRepository(FireRepository):
     async def has(self, fire_id: FireId) -> bool:
         row = await self._session.get(ReminderFireModel, as_uuid(fire_id))
         return row is not None
+
+
+class SqlAlchemyTurnRepository(TurnRepository):
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, turn: Turn) -> None:
+        self._session.add(self._to_model(turn))
+
+    async def get_by_id(self, turn_id: TurnId) -> Turn | None:
+        row = await self._session.get(TurnModel, as_uuid(turn_id))
+        return turn_from_model(row) if row else None
+
+    @staticmethod
+    def _to_model(turn: Turn) -> TurnModel:
+        return TurnModel(
+            id=as_uuid(turn.id),
+            user_id=as_uuid(turn.user_id),
+            device_id=as_uuid(turn.device_id),
+            user_text=turn.user_text.value,
+            intent=turn.intent.value,
+            response_text=turn.response_text.value,
+            created_at=turn.created_at.value,
+        )
 
 
 class SqlAlchemyChangeRepository(ChangeRepository):

@@ -2,8 +2,12 @@
 
 It walks the real REST + WebSocket contract: device-side pairing QR (no bearer),
 device token, state, sync, settings, reminders (including recurring series via
-`series_id`) and fires. No hardware or device/ code. Passwords come from an env
-var or an interactive prompt; pairing codes are redacted in logs.
+`series_id`) and fires. Turn history is sent with `POST /api/v1/turns` (Epic-08
+handoff: no WSS topic and no GET); pass `--turn-*` flags or NOVA_MOCK_TURN_* env
+vars, or use the `turn` command. Repeat with the same id / use `turn-retry` to
+see 201 -> 200; 409 and 422 are reported too. No hardware or device/ code.
+Passwords come from an env var or an interactive prompt; pairing codes are
+redacted in logs.
 
 Example:
     uv run python scripts/fake_device.py --email owner@example.com --demo --verbose
@@ -20,7 +24,7 @@ import logging
 import os
 import shlex
 import ssl
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urlparse
@@ -53,7 +57,13 @@ COMMAND_HELP = (
     'update <uuid> "<content>" <due_at_iso> [version] | delete <uuid> | '
     "snooze <uuid> <snooze_until_iso> [version] | done <uuid> | "
     "fire <uuid> <fire_id> [fired_at_iso] | fire-auto <uuid> <due_at_iso> <version> | "
-    "help | quit"
+    'turn [uuid|- "<user_text>" "<intent>" "<response_text>" <created_at_iso> [device_uuid]] | '
+    "turn-retry | help | quit"
+)
+# Epic-08 handoff: a bare `turn` uses the --turn-* / NOVA_MOCK_TURN_* values;
+# explicit args override them. "-" omits id so the 422 path can be exercised.
+TURN_USAGE = (
+    'turn <uuid|-> "<user_text>" "<intent>" "<response_text>" <created_at_iso> [device_uuid]'
 )
 SENSITIVE_KEYS = frozenset(
     {"password", "access_token", "refresh_token", "token", "authorization", "code"}
@@ -136,6 +146,20 @@ def log_call(
         log.debug("%s %s -> HTTP %s | request=%s", method, path, response.status_code, safe_payload)
 
 
+def warn_created_at_offset(value: str) -> None:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        log.warning("[turn] created_at is not ISO 8601: %r (expect HTTP 422)", value)
+        return
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        log.warning("[turn] created_at has no UTC offset: %r (expect HTTP 422)", value)
+
+
+def env_or_none(name: str) -> str | None:
+    return os.environ.get(name) or None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0],
@@ -169,6 +193,27 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="DEBUG level: successful calls and tracebacks for unexpected failures",
     )
+    # Epic-08 handoff: all Turn fields are caller-supplied; no sample payload is invented.
+    turn_flags = (
+        ("--turn-id", "NOVA_MOCK_TURN_ID", "Turn UUID (use '-' to omit it and get 422)"),
+        (
+            "--turn-device-id",
+            "NOVA_MOCK_TURN_DEVICE_ID",
+            "device_id UUID (defaults to paired device)",
+        ),
+        ("--turn-user-text", "NOVA_MOCK_TURN_USER_TEXT", "user_text for the Turn"),
+        ("--turn-intent", "NOVA_MOCK_TURN_INTENT", "intent for the Turn"),
+        ("--turn-response-text", "NOVA_MOCK_TURN_RESPONSE_TEXT", "response_text for the Turn"),
+        (
+            "--turn-created-at",
+            "NOVA_MOCK_TURN_CREATED_AT",
+            "created_at as ISO 8601 with UTC offset, e.g. 2026-11-29T10:15:00-06:00",
+        ),
+    )
+    for flag, env_name, help_text in turn_flags:
+        parser.add_argument(
+            flag, default=env_or_none(env_name), help=f"{help_text} (env: {env_name})"
+        )
     return parser.parse_args()
 
 
@@ -245,6 +290,18 @@ class EventListener:
                 self._ws = None
 
 
+@dataclass(frozen=True)
+class TurnInput:
+    """Caller-supplied Turn fields; None means the field is omitted from the body."""
+
+    id: str | None = None
+    device_id: str | None = None
+    user_text: str | None = None
+    intent: str | None = None
+    response_text: str | None = None
+    created_at: str | None = None
+
+
 @dataclass
 class FakeDevice:
     http: httpx.AsyncClient
@@ -258,6 +315,8 @@ class FakeDevice:
     device_id: str = ""
     cursor: int = 0
     listener: EventListener | None = None
+    turn_input: TurnInput = field(default_factory=TurnInput)
+    last_turn_body: dict[str, object] | None = None
 
     async def _request_with_status(
         self,
@@ -391,6 +450,64 @@ class FakeDevice:
 
         result = await self._with_refresh(fetch)
         log.info("[settings] read with device JWT: %s", json.dumps(result, ensure_ascii=False))
+
+    async def record_turn(self, turn_input: TurnInput | None = None) -> None:
+        # Epic-08 handoff: POST /turns is the only Turn surface (no WSS topic, no
+        # GET). user_id comes from the principal, never from the request body.
+        given = turn_input or self.turn_input
+        body: dict[str, object] = {}
+        for key, value in (
+            ("id", given.id),
+            ("device_id", given.device_id or self.device_id or None),
+            ("user_text", given.user_text),
+            ("intent", given.intent),
+            ("response_text", given.response_text),
+            ("created_at", given.created_at),
+        ):
+            # "-" is the explicit "omit this field" marker for validation probes.
+            if value is not None and value != "-":
+                body[key] = value
+        if not body:
+            log.warning("[turn] no fields supplied: use --turn-* flags / env or `turn ...` args")
+            return
+        await self._send_turn(body)
+
+    async def retry_turn(self) -> None:
+        if self.last_turn_body is None:
+            log.warning("[turn] nothing to retry: run `turn` first")
+            return
+        await self._send_turn(dict(self.last_turn_body))  # same id and payload
+
+    async def _send_turn(self, body: dict[str, object]) -> None:
+        if "created_at" in body:
+            warn_created_at_offset(str(body["created_at"]))
+
+        async def send(token: str) -> None:
+            status_code, result = await self._request_with_status(
+                "POST",
+                "/turns",
+                token=token,
+                json_body=body,
+                expected=(201, 200, 409, 422),
+            )
+            meanings = {
+                201: "created",
+                200: "retry with identical id and payload",
+                409: "conflict: same id with different user/payload or device",
+                422: "validation error: id/uuid/offset-aware created_at required",
+            }
+            self.last_turn_body = dict(body)
+            log.info(
+                "[turn] id=%s device_id=%s HTTP %s %s | request=%s | response=%s",
+                body.get("id", "<missing>"),
+                body.get("device_id", "<missing>"),
+                status_code,
+                meanings.get(status_code, "unexpected status"),
+                json.dumps(redact(body), ensure_ascii=False),
+                json.dumps(redact(result), ensure_ascii=False),
+            )
+
+        await self._with_refresh(send)
 
     async def create_reminder(
         self,
@@ -666,6 +783,25 @@ async def interactive_loop(device: FakeDevice) -> None:
                         log.warning("Use: %s", usage)
                         continue
                     await device.fire_auto(args[0], due_at, version)
+                case "turn":
+                    # Epic-08 handoff: bare `turn` uses the configured CLI/env values.
+                    if not args:
+                        await device.record_turn()
+                        continue
+                    if not _check_args(args, 5, TURN_USAGE, 6):
+                        continue
+                    await device.record_turn(
+                        TurnInput(
+                            id=None if args[0] == "-" else args[0],
+                            device_id=args[5] if len(args) == 6 else None,
+                            user_text=args[1],
+                            intent=args[2],
+                            response_text=args[3],
+                            created_at=args[4],
+                        )
+                    )
+                case "turn-retry":
+                    await device.retry_turn()
                 case "help":
                     log.info("Commands: %s", COMMAND_HELP)
                 case "quit":
@@ -719,6 +855,14 @@ async def run(args: argparse.Namespace) -> None:
             name=args.name,
             app_version=args.app_version,
             initial_state=args.state,
+            turn_input=TurnInput(
+                id=args.turn_id,
+                device_id=args.turn_device_id,
+                user_text=args.turn_user_text,
+                intent=args.turn_intent,
+                response_text=args.turn_response_text,
+                created_at=args.turn_created_at,
+            ),
         )
         await device.bootstrap(args.code)
 

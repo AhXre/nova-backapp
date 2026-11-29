@@ -9,7 +9,9 @@ from tests.conftest import FakeRedis
 from nova.application.events import event_payload, json_safe
 from nova.domain.reminder.events import ReminderCreated
 from nova.domain.settings.events import SettingsUpdated
+from nova.domain.turn.events import TurnCreated
 from nova.infrastructure.events.redis_event_bus import RedisEventPublisher, serialize_event
+from nova.interface.websocket.hub import is_wss_event
 
 
 class _SampleEnum(Enum):
@@ -42,6 +44,22 @@ def test_event_payload_is_json_safe() -> None:
     assert decoded["quiet_hours"] == {"start": "22:00", "end": "07:00"}
     assert decoded["version"] == 2
     assert json.loads(serialize_event(event)) == decoded
+
+
+def test_turn_events_stay_internal_and_other_events_still_reach_wss() -> None:
+    turn_event = TurnCreated(
+        turn_id=uuid4(),
+        user_id=uuid4(),
+        device_id=uuid4(),
+        user_text="A las 7",
+        intent="crear_recordatorio",
+        response_text="Listo",
+        created_at=datetime.now(UTC),
+    )
+    reminder_event = ReminderCreated(reminder_id=uuid4(), user_id=uuid4())
+    assert is_wss_event(serialize_event(turn_event)) is False
+    assert is_wss_event(serialize_event(reminder_event)) is True
+    assert is_wss_event("not json") is False
 
 
 def test_json_safe_normalizes_enum_and_nested_collections() -> None:

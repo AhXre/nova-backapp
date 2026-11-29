@@ -126,6 +126,24 @@ class ReminderFireModel(Base):
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class TurnModel(Base):
+    __tablename__ = "turns"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("devices.id", ondelete="CASCADE"), index=True
+    )
+    user_text: Mapped[str] = mapped_column(String(2000))
+    intent: Mapped[str] = mapped_column(String(100))
+    response_text: Mapped[str] = mapped_column(String(4000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+    __table_args__ = (Index("ix_turns_user_created", "user_id", "created_at"),)
+
+
 class ChangeModel(Base):
     __tablename__ = "change_log"
 

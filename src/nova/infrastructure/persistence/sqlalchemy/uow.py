@@ -12,6 +12,7 @@ from nova.infrastructure.persistence.sqlalchemy.repositories import (
     SqlAlchemyRefreshTokenRepository,
     SqlAlchemyReminderRepository,
     SqlAlchemySettingsRepository,
+    SqlAlchemyTurnRepository,
     SqlAlchemyUserRepository,
 )
 
@@ -36,6 +37,7 @@ class SqlAlchemyUnitOfWork(UnitOfWork):
         self.reminders = SqlAlchemyReminderRepository(self.session)
         self.settings = SqlAlchemySettingsRepository(self.session)
         self.fires = SqlAlchemyFireRepository(self.session)
+        self.turns = SqlAlchemyTurnRepository(self.session)
         self.changes = SqlAlchemyChangeRepository(self.session)
         return self
 
