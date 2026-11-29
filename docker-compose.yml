@@ -76,9 +76,10 @@ services:
         condition: service_healthy
     expose:
       - "8000"
-    # Dev only: the Android emulator reaches the host loopback via 10.0.2.2.
+    # Dev only: publish on all host interfaces so a physical device on the LAN
+    # can reach the API. Set NOVA_API_BIND_HOST to restrict exposure to one IP.
     ports:
-      - "127.0.0.1:8000:8000"
+      - "${NOVA_API_BIND_HOST:-0.0.0.0}:8000:8000"
 
   scheduler:
     build: .

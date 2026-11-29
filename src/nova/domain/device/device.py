@@ -26,7 +26,7 @@ class Device(AggregateRoot):
     revoked_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        super().__init__()
+        super(Device, self).__init__()
 
     @classmethod
     def pair(

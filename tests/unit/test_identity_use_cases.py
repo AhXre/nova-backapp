@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -9,8 +10,10 @@ from nova.application.errors import AuthenticationError, ConflictError, NotFound
 from nova.application.identity.use_cases import (
     IssuePairingCode,
     LoginUser,
+    Logout,
     PairDevice,
     RefreshDeviceToken,
+    RefreshTokens,
     RegisterUser,
     RenameDevice,
     RevokeDevice,
@@ -23,7 +26,7 @@ from nova.domain.shared.errors import InvalidTransition
 from nova.domain.shared.ids import DeviceId, PairingCodeId, UserId
 
 if TYPE_CHECKING:
-    from nova.application.identity.dto import PairingCodeResult
+    from nova.application.identity.dto import PairingCodeResult, TokenPair
 
 
 async def _register_and_code(
@@ -35,6 +38,23 @@ async def _register_and_code(
     user_id = await register.execute(email, "password123")
     result = await IssuePairingCode(uow, container.tokens, container.clock).execute(user_id)
     return user_id, result
+
+
+async def _register_and_login(
+    uow: FakeUnitOfWork,
+    container: Container,
+    email: str,
+) -> "TokenPair":
+    await RegisterUser(uow, container.hasher, container.clock).execute(email, "password123")
+    return await LoginUser(uow, container.hasher, container.tokens, container.clock).execute(
+        email, "password123"
+    )
+
+
+async def _deactivate_user(uow: FakeUnitOfWork, email: str) -> None:
+    user = await uow.users.get_by_email(email)
+    assert user is not None
+    await uow.users.add(replace(user, is_active=False))
 
 
 @pytest.mark.asyncio
@@ -68,6 +88,69 @@ async def test_login_rejects_wrong_password(uow: FakeUnitOfWork, container: Cont
         await LoginUser(uow, container.hasher, container.tokens, container.clock).execute(
             "user@example.com", "wrong-password"
         )
+
+
+@pytest.mark.asyncio
+async def test_refresh_rotates_token_pair_and_rejects_old_token(
+    uow: FakeUnitOfWork,
+    container: Container,
+) -> None:
+    initial = await _register_and_login(uow, container, "refresh@example.com")
+    container.clock.advance(1)
+    refresh = RefreshTokens(uow, container.tokens, container.clock)
+
+    rotated = await refresh.execute(initial.refresh_token)
+    assert rotated.refresh_token != initial.refresh_token
+    assert rotated.access_token != initial.access_token
+    assert len(uow.refresh_tokens.items) == 2
+
+    old_hash = container.tokens.hash_token(initial.refresh_token)
+    old = await uow.refresh_tokens.get_by_hash(old_hash)
+    assert old is not None and old.revoked_at == container.clock.now()
+    with pytest.raises(AuthenticationError, match="invalid or expired refresh token"):
+        await refresh.execute(initial.refresh_token)
+
+
+@pytest.mark.asyncio
+async def test_logout_revokes_refresh_token_and_is_idempotent(
+    uow: FakeUnitOfWork,
+    container: Container,
+) -> None:
+    issued = await _register_and_login(uow, container, "logout@example.com")
+    logout = Logout(uow, container.tokens, container.clock)
+    refresh = RefreshTokens(uow, container.tokens, container.clock)
+
+    await logout.execute(issued.refresh_token)
+    token_hash = container.tokens.hash_token(issued.refresh_token)
+    stored = await uow.refresh_tokens.get_by_hash(token_hash)
+    assert stored is not None and stored.revoked_at == container.clock.now()
+    with pytest.raises(AuthenticationError, match="invalid or expired refresh token"):
+        await refresh.execute(issued.refresh_token)
+
+    await logout.execute(issued.refresh_token)
+    await logout.execute("never-issued-refresh-token")
+
+
+@pytest.mark.asyncio
+async def test_inactive_user_cannot_login(uow: FakeUnitOfWork, container: Container) -> None:
+    email = "inactive@example.com"
+    await RegisterUser(uow, container.hasher, container.clock).execute(email, "password123")
+    await _deactivate_user(uow, email)
+
+    with pytest.raises(AuthenticationError, match="invalid credentials"):
+        await LoginUser(uow, container.hasher, container.tokens, container.clock).execute(
+            email, "password123"
+        )
+
+
+@pytest.mark.asyncio
+async def test_inactive_user_cannot_refresh(uow: FakeUnitOfWork, container: Container) -> None:
+    email = "inactive-refresh@example.com"
+    issued = await _register_and_login(uow, container, email)
+    await _deactivate_user(uow, email)
+
+    with pytest.raises(AuthenticationError, match="user is no longer active"):
+        await RefreshTokens(uow, container.tokens, container.clock).execute(issued.refresh_token)
 
 
 @pytest.mark.asyncio

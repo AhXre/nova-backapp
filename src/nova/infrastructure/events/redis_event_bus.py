@@ -1,33 +1,17 @@
 import json
 from collections.abc import Sequence
-from dataclasses import asdict
-from datetime import datetime
-from enum import Enum
-from uuid import UUID
 
 from redis.asyncio import Redis
 
+from nova.application.events import event_payload
 from nova.application.ports.events import EventPublisher
 from nova.domain.shared.events import DomainEvent
 
 EVENT_CHANNEL_PREFIX = "nova:events"
 
 
-def _default(value: object) -> object:
-    if isinstance(value, UUID):
-        return str(value)
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, Enum):
-        return value.value
-    raise TypeError(f"Unsupported type: {type(value)}")
-
-
 def serialize_event(event: DomainEvent) -> str:
-    payload = dict(asdict(event))
-    payload["event_type"] = event.event_type
-    payload["aggregate_id"] = str(event.aggregate_id)
-    return json.dumps(payload, default=_default, separators=(",", ":"))
+    return json.dumps(event_payload(event), separators=(",", ":"))
 
 
 class RedisEventPublisher(EventPublisher):

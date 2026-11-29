@@ -1,5 +1,4 @@
 name: nova-backend
 variables:
   - name: baseUrl
-    value: localhost
-    description: ""
+    value: http://192.168.100.17:8000

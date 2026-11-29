@@ -73,8 +73,11 @@ class FakePush(PushNotifier):
 
 
 class FakeLimiter(RateLimiter):
+    def __init__(self, allowed: bool = True) -> None:
+        self.allowed = allowed
+
     async def allow(self, key: str, limit: int, window_seconds: int) -> bool:
-        return True
+        return self.allowed
 
 
 class FakeRedis:

@@ -43,7 +43,7 @@ class Reminder(AggregateRoot):
     deleted_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        super().__init__()
+        super(Reminder, self).__init__()
         if self.version < 1:
             raise ValidationError("version must be >= 1")
 

@@ -33,7 +33,7 @@ class Settings(AggregateRoot):
     deleted_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        super().__init__()
+        super(Settings, self).__init__()
 
     @classmethod
     def defaults(cls, user_id: UserId, now: datetime) -> "Settings":
