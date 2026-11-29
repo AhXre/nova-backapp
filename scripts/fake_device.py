@@ -18,11 +18,23 @@ and `cursor-reset` commands toggle those faults and release the cursor to demo
 outage and catch-up. No mic, skill or STT/LLM faults are simulated here (those
 belong to the real device team).
 
+Epic-12 local performance demo (development only, no REST/WSS contract change):
+`--simulate-timings` prints a deterministic per-stage budget sample clearly
+labelled as a LOCAL SIMULATION, never a measurement. `--cache-phrase <texto>`
+seeds a small local phrase cache; `cache-check`, `cache-stats` and `cache-seed`
+demo hit (no synthesis) and miss (bounded local store). No timing field is
+added to any REST/WSS event, Turn or /sync change, and no mic/skill/STT fault
+is simulated here.
+
 Example:
     uv run python scripts/fake_device.py --email owner@example.com --demo --verbose
 
 Example with an injected outage:
     uv run python scripts/fake_device.py --email owner@example.com --fail-health --drop-wss
+
+Example with local performance demos:
+    uv run python scripts/fake_device.py --email owner@example.com --simulate-timings
+    uv run python scripts/fake_device.py --email owner@example.com --cache-phrase "Listo"
 """
 
 from __future__ import annotations
@@ -71,7 +83,9 @@ COMMAND_HELP = (
     "snooze <uuid> <snooze_until_iso> [version] | done <uuid> | "
     "fire <uuid> <fire_id> [fired_at_iso] | fire-auto <uuid> <due_at_iso> <version> | "
     'turn [uuid|- "<user_text>" "<intent>" "<response_text>" <created_at_iso> [device_uuid]] | '
-    "turn-retry | help | quit"
+    "turn-retry | timings | "
+    'cache-check "<texto>" | cache-stats | cache-seed "<texto>" | '
+    "help | quit"
 )
 # Epic-08 handoff: a bare `turn` uses the --turn-* / NOVA_MOCK_TURN_* values;
 # explicit args override them. "-" omits id so the 422 path can be exercised.
@@ -81,6 +95,19 @@ TURN_USAGE = (
 SENSITIVE_KEYS = frozenset(
     {"password", "access_token", "refresh_token", "token", "authorization", "code"}
 )
+# Epic-12 handoff: canonical stage budgets from the approved plan (§1.1, §3).
+# Local simulation constants only: never measured, never serialized on the wire.
+TIMING_BUDGET_MS: tuple[tuple[str, int], ...] = (
+    ("vad", 300),
+    ("stt", 700),
+    ("nlu", 900),
+    ("skill", 200),
+    ("tts", 500),
+)
+TIMING_TARGET_MS = 3000
+# Local demo bound for the phrase cache; the real eviction policy belongs to
+# device/tts and is deliberately not defined by this contract.
+CACHE_MAX_ENTRIES = 8
 
 log = logging.getLogger("nova.mock")
 T = TypeVar("T")
@@ -157,6 +184,62 @@ def log_call(
         )
     else:
         log.debug("%s %s -> HTTP %s | request=%s", method, path, response.status_code, safe_payload)
+
+
+def log_timing_sample() -> None:
+    """Print the deterministic Epic-12 stage budget sample as a LOCAL SIMULATION.
+
+    Nothing is measured here and nothing leaves the process: no REST/WSS field,
+    Turn, /sync change or device.state value is affected.
+    """
+    total = sum(ms for _, ms in TIMING_BUDGET_MS)
+    log.info("[timings] LOCAL SIMULATION (not a measurement) — Epic-12 stage budgets")
+    for stage, ms in TIMING_BUDGET_MS:
+        log.info("[timings] %s=%s ms (budget)", stage, ms)
+    log.info(
+        "[timings] LOCAL SIMULATION total=%s ms (sum of stages), target <%s ms, margin=%s ms",
+        total,
+        TIMING_TARGET_MS,
+        TIMING_TARGET_MS - total,
+    )
+
+
+class PhraseCache:
+    """Tiny LOCAL-ONLY phrase cache used to demo Epic-12 hit/miss behaviour.
+
+    A hit skips synthesis (this client never synthesises at all); a miss stores
+    the phrase in a bounded dict. Nothing is sent on the wire or reported as a
+    measurement. The eviction policy here is a demo detail, not a device contract.
+    """
+
+    def __init__(self, seed: str | None = None, max_entries: int = CACHE_MAX_ENTRIES) -> None:
+        self.max_entries = max_entries
+        self._phrases: dict[str, None] = {}
+        if seed:
+            self.add(seed)
+
+    def add(self, phrase: str) -> None:
+        """Store a phrase locally, evicting the oldest entry at the bound."""
+        if phrase in self._phrases:
+            return
+        if len(self._phrases) >= self.max_entries:
+            oldest = next(iter(self._phrases))
+            del self._phrases[oldest]
+            log.info("[cache] evicted %r (LOCAL bound=%s)", oldest, self.max_entries)
+        self._phrases[phrase] = None
+
+    def check(self, phrase: str) -> bool:
+        """Return True on a hit (no synthesis); on a miss store the phrase."""
+        if phrase in self._phrases:
+            log.info("[cache] HIT %r: no synthesis (LOCAL cache)", phrase)
+            return True
+        log.info("[cache] MISS %r: storing in LOCAL cache (no synthesis)", phrase)
+        self.add(phrase)
+        return False
+
+    @property
+    def size(self) -> int:
+        return len(self._phrases)
 
 
 @dataclass(frozen=True)
@@ -262,6 +345,20 @@ def parse_args() -> argparse.Namespace:
         metavar="N",
         help="hold the sync cursor at N (>=0) so `sync` keeps since=N without advancing; "
         "release with `cursor-reset` to catch up",
+    )
+    # Epic-12 handoff: local-only performance demo; no REST/WSS contract change.
+    performance = parser.add_argument_group("local performance demo (Epic-12, no contract change)")
+    performance.add_argument(
+        "--simulate-timings",
+        action="store_true",
+        help="print a deterministic LOCAL SIMULATION of the Epic-12 stage budgets "
+        "(vad/stt/nlu/skill/tts); not a measurement, nothing sent on the wire",
+    )
+    performance.add_argument(
+        "--cache-phrase",
+        metavar="TEXTO",
+        help="seed the LOCAL phrase cache with this text; `cache-check` then demos "
+        "hit (no synthesis) / miss (bounded local store)",
     )
     # Epic-08 handoff: all Turn fields are caller-supplied; no sample payload is invented.
     turn_flags = (
@@ -421,6 +518,8 @@ class FakeDevice:
     listener: EventListener | None = None
     turn_input: TurnInput = field(default_factory=TurnInput)
     last_turn_body: dict[str, object] | None = None
+    # Epic-12 handoff: local-only demo state; never part of a request or event.
+    phrase_cache: PhraseCache | None = None
 
     async def _request_with_status(
         self,
@@ -970,6 +1069,43 @@ async def interactive_loop(device: FakeDevice) -> None:
                     )
                 case "turn-retry":
                     await device.retry_turn()
+                case "timings":
+                    # Epic-12 handoff: local simulation only; no timing is measured.
+                    if args:
+                        log.warning("Use: timings (no arguments)")
+                        continue
+                    log_timing_sample()
+                case "cache-check":
+                    phrase = " ".join(args)
+                    if not phrase:
+                        log.warning('Use: cache-check "<texto>"')
+                        continue
+                    if device.phrase_cache is None:
+                        log.warning("[cache] LOCAL cache demo is off (use --cache-phrase)")
+                        continue
+                    device.phrase_cache.check(phrase)
+                case "cache-stats":
+                    if args:
+                        log.warning("Use: cache-stats (no arguments)")
+                        continue
+                    if device.phrase_cache is None:
+                        log.warning("[cache] LOCAL cache demo is off (use --cache-phrase)")
+                        continue
+                    log.info(
+                        "[cache] LOCAL cache entries=%s/%s (no synthesis, nothing on the wire)",
+                        device.phrase_cache.size,
+                        device.phrase_cache.max_entries,
+                    )
+                case "cache-seed":
+                    phrase = " ".join(args)
+                    if not phrase:
+                        log.warning('Use: cache-seed "<texto>"')
+                        continue
+                    if device.phrase_cache is None:
+                        log.warning("[cache] LOCAL cache demo is off (use --cache-phrase)")
+                        continue
+                    device.phrase_cache.add(phrase)
+                    log.info("[cache] seeded %r in the LOCAL cache (no synthesis)", phrase)
                 case "help":
                     log.info("Commands: %s", COMMAND_HELP)
                 case "quit":
@@ -996,6 +1132,10 @@ async def demo_loop(device: FakeDevice, seconds: int) -> None:
 
 
 async def run(args: argparse.Namespace) -> None:
+    if args.simulate_timings:
+        # Epic-12 handoff: deterministic local sample, printed even if the backend
+        # is unreachable. It is never derived from a real request or event.
+        log_timing_sample()
     ws_url = args.ws_url or derive_ws_url(args.base_url)
     async with httpx.AsyncClient(
         base_url=args.base_url, timeout=10, verify=not args.insecure
@@ -1036,7 +1176,13 @@ async def run(args: argparse.Namespace) -> None:
                 response_text=args.turn_response_text,
                 created_at=args.turn_created_at,
             ),
+            phrase_cache=PhraseCache(args.cache_phrase) if args.cache_phrase else None,
         )
+        if device.phrase_cache is not None:
+            log.info(
+                "[cache] LOCAL cache seeded with %r (Epic-12; no synthesis, no wire change)",
+                args.cache_phrase,
+            )
         await device.bootstrap(args.code)
         if args.force_error:
             # Epic-11 handoff: forced ERROR reuses PATCH /devices/me/state; no new
