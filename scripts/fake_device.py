@@ -9,8 +9,20 @@ see 201 -> 200; 409 and 422 are reported too. No hardware or device/ code.
 Passwords come from an env var or an interactive prompt; pairing codes are
 redacted in logs.
 
+Epic-11 local fault injection (development only, no REST/WSS contract change):
+`--fail-health` simulates a failed health probe, `--force-error` publishes
+`device.state=ERROR` through the existing state flow, `--drop-wss` drops the
+socket so the existing reconnect loop runs, and `--hold-cursor N` freezes the
+sync cursor. The interactive `health-fail`, `health`, `wss-drop`, `cursor-hold`
+and `cursor-reset` commands toggle those faults and release the cursor to demo
+outage and catch-up. No mic, skill or STT/LLM faults are simulated here (those
+belong to the real device team).
+
 Example:
     uv run python scripts/fake_device.py --email owner@example.com --demo --verbose
+
+Example with an injected outage:
+    uv run python scripts/fake_device.py --email owner@example.com --fail-health --drop-wss
 """
 
 from __future__ import annotations
@@ -52,6 +64,7 @@ STATES = (
 DEMO_STATES = ("ESCUCHA", "PROCESAMIENTO", "RESPUESTA", "ESPERA")
 COMMAND_HELP = (
     "state <NAME> | sync | settings | refresh | "
+    "health | health-fail [on|off] | wss-drop | cursor-hold [value] | cursor-reset | "
     'create "<content>" <due_at_iso> | create-id <uuid> "<content>" <due_at_iso> | '
     "create-next <parent_uuid> <new_due_at_iso> | "
     'update <uuid> "<content>" <due_at_iso> [version] | delete <uuid> | '
@@ -146,6 +159,37 @@ def log_call(
         log.debug("%s %s -> HTTP %s | request=%s", method, path, response.status_code, safe_payload)
 
 
+@dataclass(frozen=True)
+class HealthProbe:
+    """Local result of a health check; never sent on the wire."""
+
+    ok: bool
+    detail: str
+    unreachable: bool = False
+
+
+async def probe_health(http: httpx.AsyncClient, *, fail: bool = False) -> HealthProbe:
+    """GET /health, or simulate its failure locally (Epic-11 --fail-health).
+
+    The endpoint and payload are unchanged. A simulated failure makes no HTTP
+    call, so an outage can be demonstrated while the backend is actually up.
+    """
+    if fail:
+        detail = "simulated outage: /health unreachable (local fault injection)"
+        log.error("GET %s/health failed: %s", API_PREFIX, detail)
+        return HealthProbe(ok=False, detail=detail, unreachable=True)
+    try:
+        response = await http.get(f"{API_PREFIX}/health")
+    except httpx.RequestError as exc:
+        log.error("GET %s/health failed: %s", API_PREFIX, exc)
+        return HealthProbe(ok=False, detail=str(exc), unreachable=True)
+    log_call("GET", "/health", None, response)
+    if response.status_code != 200:
+        return HealthProbe(ok=False, detail=describe_response(response))
+    log.info("[http] backend health ok at %s", http.base_url)
+    return HealthProbe(ok=True, detail="")
+
+
 def warn_created_at_offset(value: str) -> None:
     try:
         parsed = datetime.fromisoformat(value)
@@ -193,6 +237,32 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="DEBUG level: successful calls and tracebacks for unexpected failures",
     )
+    # Epic-11 handoff: local fault injection only; the REST/WSS contract is untouched.
+    faults = parser.add_argument_group("local fault injection (Epic-11, no contract change)")
+    faults.add_argument(
+        "--fail-health",
+        action="store_true",
+        help="simulate a failed /api/v1/health probe locally (no real call); continues so "
+        "recovery can be demoed with `health-fail off` then `health`",
+    )
+    faults.add_argument(
+        "--force-error",
+        action="store_true",
+        help="publish device.state=ERROR via PATCH /devices/me/state after pairing",
+    )
+    faults.add_argument(
+        "--drop-wss",
+        action="store_true",
+        help="drop the WSS connection once after connecting to exercise the reconnect loop",
+    )
+    faults.add_argument(
+        "--hold-cursor",
+        type=int,
+        default=None,
+        metavar="N",
+        help="hold the sync cursor at N (>=0) so `sync` keeps since=N without advancing; "
+        "release with `cursor-reset` to catch up",
+    )
     # Epic-08 handoff: all Turn fields are caller-supplied; no sample payload is invented.
     turn_flags = (
         ("--turn-id", "NOVA_MOCK_TURN_ID", "Turn UUID (use '-' to omit it and get 422)"),
@@ -239,14 +309,36 @@ def log_event(raw: str) -> None:
 
 
 class EventListener:
-    """Keeps one WSS connection open and reconnects when the device token rotates."""
+    """Keeps one WSS connection open and reconnects when the device token rotates.
 
-    def __init__(self, url: str, token: str, *, insecure: bool) -> None:
+    Epic-11 handoff: ``drop_on_connect`` and :meth:`drop` are local-only fault
+    injection; both reuse the existing reconnect loop without a contract change.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        *,
+        insecure: bool,
+        drop_on_connect: bool = False,
+    ) -> None:
         self.url = url
         self.token = token
         self.insecure = insecure
+        self.drop_on_connect = drop_on_connect
         self._ws: Any | None = None
         self._task: asyncio.Task[None] | None = None
+        self._injected_drop = False
+
+    async def drop(self) -> None:
+        """Close the live socket; the listen loop reconnects with backoff."""
+        if self._ws is None:
+            log.warning("[ws] no active connection to drop")
+            return
+        self._injected_drop = True
+        await self._ws.close()
+        log.info("[ws] injected WSS drop (Epic-11); reconnect will follow")
 
     async def start(self) -> None:
         self._task = asyncio.create_task(self._listen())
@@ -277,12 +369,21 @@ class EventListener:
                     self._ws = websocket
                     log.info("[ws] connected to %s", self.url)
                     delay = 1
+                    if self.drop_on_connect:
+                        self.drop_on_connect = False
+                        self._injected_drop = True
+                        log.info("[ws] injected drop (--drop-wss, Epic-11); exercising reconnect")
+                        await websocket.close()
                     async for raw in websocket:
                         log_event(str(raw))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - dev tool must survive disconnects
-                log.warning("[ws] disconnected from %s: %s; retry in %ss", self.url, exc, delay)
+                if self._injected_drop:
+                    self._injected_drop = False
+                    log.warning("[ws] injected drop closed the socket; retry in %ss", delay)
+                else:
+                    log.warning("[ws] disconnected from %s: %s; retry in %ss", self.url, exc, delay)
                 log.debug("[ws] disconnect traceback", exc_info=True)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 30)
@@ -314,6 +415,9 @@ class FakeDevice:
     device_token: str = ""
     device_id: str = ""
     cursor: int = 0
+    # Epic-11 handoff: local fault state only; neither value enters a REST/WSS payload.
+    held_cursor: int | None = None
+    fail_health: bool = False
     listener: EventListener | None = None
     turn_input: TurnInput = field(default_factory=TurnInput)
     last_turn_body: dict[str, object] | None = None
@@ -431,14 +535,27 @@ class FakeDevice:
         log.info("[state] %s", state)
 
     async def sync(self) -> None:
+        # Epic-11 handoff: a held cursor keeps `since` fixed and never advances
+        # locally, simulating changes queued while offline. `cursor-reset`
+        # releases it so the next call catches up with GET /sync?since=<cursor>.
+        since = self.held_cursor if self.held_cursor is not None else self.cursor
+
         async def fetch(token: str) -> dict[str, Any]:
-            result = await self._request("GET", f"/sync?since={self.cursor}", token=token)
+            result = await self._request("GET", f"/sync?since={since}", token=token)
             return result or {}
 
         result = await self._with_refresh(fetch)
         changes = result.get("changes", [])
-        self.cursor = int(result.get("next_cursor", self.cursor))
-        log.info("[sync] %s change(s), cursor=%s", len(changes), self.cursor)
+        if self.held_cursor is not None:
+            log.info(
+                "[sync] cursor held at %s: %s change(s) seen but not applied "
+                "(use `cursor-reset` to catch up)",
+                since,
+                len(changes),
+            )
+        else:
+            self.cursor = int(result.get("next_cursor", self.cursor))
+            log.info("[sync] %s change(s), cursor=%s", len(changes), self.cursor)
         for change in changes:
             log.info("[sync] change %s", json.dumps(change, ensure_ascii=False))
 
@@ -718,6 +835,57 @@ async def interactive_loop(device: FakeDevice) -> None:
                     await device.update_state(args[0])
                 case "sync":
                     await device.sync()
+                case "health":
+                    probe = await probe_health(device.http, fail=device.fail_health)
+                    if probe.ok:
+                        log.info("[health] probe ok; no injected failure active")
+                    else:
+                        log.error("[health] probe failed: %s", probe.detail)
+                case "health-fail":
+                    # Epic-11 handoff: local-only toggle; no health endpoint changes.
+                    if not args:
+                        device.fail_health = not device.fail_health
+                    elif len(args) == 1 and args[0] in {"on", "off"}:
+                        device.fail_health = args[0] == "on"
+                    else:
+                        log.warning("Use: health-fail [on|off]")
+                        continue
+                    log.info("[health] injected failure: %s", "on" if device.fail_health else "off")
+                    probe = await probe_health(device.http, fail=device.fail_health)
+                    log.info("[health] probe after toggle: %s", "ok" if probe.ok else probe.detail)
+                case "wss-drop":
+                    if device.listener is None:
+                        log.warning("[ws] no listener configured; nothing to drop")
+                        continue
+                    await device.listener.drop()
+                case "cursor-hold":
+                    if len(args) > 1:
+                        log.warning("Use: cursor-hold [value]")
+                        continue
+                    if args:
+                        try:
+                            value = int(args[0])
+                        except ValueError:
+                            log.warning("cursor-hold value must be an integer: %r", args[0])
+                            continue
+                    else:
+                        value = device.cursor
+                    if value < 0:
+                        log.warning("cursor-hold value must be >= 0")
+                        continue
+                    device.held_cursor = value
+                    log.info(
+                        "[sync] cursor held at %s (Epic-11); `sync` keeps since=N "
+                        "until `cursor-reset`",
+                        value,
+                    )
+                case "cursor-reset":
+                    if device.held_cursor is None:
+                        log.warning("[sync] no held cursor to reset (use `cursor-hold` first)")
+                        continue
+                    device.cursor = device.held_cursor
+                    device.held_cursor = None
+                    log.info("[sync] cursor reset to %s; next `sync` catches up", device.cursor)
                 case "settings":
                     await device.settings()
                 case "refresh":
@@ -832,21 +1000,24 @@ async def run(args: argparse.Namespace) -> None:
     async with httpx.AsyncClient(
         base_url=args.base_url, timeout=10, verify=not args.insecure
     ) as http:
-        try:
-            health = await http.get(f"{API_PREFIX}/health")
-        except httpx.RequestError as exc:
-            log.error("GET %s/health failed: %s", API_PREFIX, exc)
+        if args.hold_cursor is not None and args.hold_cursor < 0:
+            raise FakeDeviceError("--hold-cursor must be >= 0")
+        probe = await probe_health(http, fail=args.fail_health)
+        if not probe.ok and not args.fail_health:
+            if probe.unreachable:
+                raise FakeDeviceError(
+                    f"no se pudo conectar a {args.base_url}. "
+                    "Arranca el backend con `cd nova-backapp && docker compose up --build` "
+                    "o revisa --base-url / --ws-url."
+                )
             raise FakeDeviceError(
-                f"no se pudo conectar a {args.base_url}. "
-                "Arranca el backend con `cd nova-backapp && docker compose up --build` "
-                "o revisa --base-url / --ws-url."
-            ) from exc
-        log_call("GET", "/health", None, health)
-        if health.status_code != 200:
-            raise FakeDeviceError(
-                f"el backend en {args.base_url} respondió {describe_response(health)} en /health"
+                f"el backend en {args.base_url} respondió {probe.detail} en /health"
             )
-        log.info("[http] backend health ok at %s", args.base_url)
+        if not probe.ok:
+            log.warning(
+                "[health] injected outage active (--fail-health, Epic-11); continuing "
+                "so recovery can be demoed (`health-fail off` then `health`)"
+            )
 
         device = FakeDevice(
             http=http,
@@ -855,6 +1026,8 @@ async def run(args: argparse.Namespace) -> None:
             name=args.name,
             app_version=args.app_version,
             initial_state=args.state,
+            held_cursor=args.hold_cursor,
+            fail_health=args.fail_health,
             turn_input=TurnInput(
                 id=args.turn_id,
                 device_id=args.turn_device_id,
@@ -865,8 +1038,18 @@ async def run(args: argparse.Namespace) -> None:
             ),
         )
         await device.bootstrap(args.code)
+        if args.force_error:
+            # Epic-11 handoff: forced ERROR reuses PATCH /devices/me/state; no new
+            # event, state or field is introduced.
+            log.warning("[fault] --force-error: publishing device.state=ERROR (Epic-11)")
+            await device.update_state("ERROR")
 
-        listener = EventListener(ws_url, device.device_token, insecure=args.insecure)
+        listener = EventListener(
+            ws_url,
+            device.device_token,
+            insecure=args.insecure,
+            drop_on_connect=args.drop_wss,
+        )
         device.listener = listener
         await listener.start()
         try:
