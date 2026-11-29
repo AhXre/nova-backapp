@@ -219,6 +219,12 @@ class FireReminder:
         self._publisher = publisher
         self._push = push
 
+    async def _quiet_hours_apply(self, user_id: UserId, now: datetime) -> bool:
+        settings = await self._uow.settings.get(user_id)
+        if settings is None or settings.quiet_hours is None:
+            return False
+        return settings.quiet_hours.contains(now, settings.timezone)
+
     async def execute(
         self,
         reminder_id: UUID,
@@ -248,7 +254,7 @@ class FireReminder:
             return
         tokens = await self._uow.devices.list_push_tokens(reminder.user_id)
         await _publish(self._uow, self._publisher, reminder)
-        if tokens:
+        if tokens and not await self._quiet_hours_apply(reminder.user_id, now):
             await self._push.send(
                 tokens,
                 title="Recordatorio",

@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from nova.domain.shared.errors import ValidationError
@@ -39,3 +40,24 @@ class QuietHours:
 
     def as_dict(self) -> dict[str, str]:
         return {"start": self.start, "end": self.end}
+
+    @staticmethod
+    def _minutes(time_of_day: str) -> int:
+        hour, minute = time_of_day.split(":")
+        return int(hour) * 60 + int(minute)
+
+    def contains(self, now: datetime, timezone: Timezone) -> bool:
+        """Return whether ``now`` falls inside this window in the user's timezone.
+
+        ``now`` must be an aware, UTC-normalized datetime; conversion to the user's
+        local wall clock is delegated to :class:`zoneinfo.ZoneInfo` so DST shifts and
+        overnight windows are handled without fixed offsets. A window with equal
+        start and end times is empty.
+        """
+        local = now.astimezone(ZoneInfo(timezone.value))
+        current = local.hour * 60 + local.minute
+        start = self._minutes(self.start)
+        end = self._minutes(self.end)
+        if start <= end:
+            return start <= current < end
+        return current >= start or current < end
